@@ -42,6 +42,20 @@ export const BUSINESSES = {
     { id: 'classic', label: 'Hotel room', accent: '#c9a227', tint: 0.1, spread: 'rgba(240,220,170,0.85)' },
     { id: 'garden', label: 'Hotel room', accent: '#2a9d8f', tint: 0.1, spread: 'rgba(190,230,220,0.85)' },
   ],
+  // Sprint 14: attractions.
+  arcade: [
+    { id: 'neon', label: 'Arcade', accent: '#d4588f', tint: 0.12, names: ['Pixel Pasar Arcade', 'Level Up KL', 'Token Town', 'Joystick Junction', 'Neon Kampung', 'High Score Hall'] },
+    { id: 'retro', label: 'Arcade', accent: '#2a9d8f', tint: 0.12, names: ['Retro Raja', 'Coin-Op Corner', '8-Bit Bazaar', 'Bonus Round'] },
+  ],
+  cinema: [
+    { id: 'classic', label: 'Cinema', accent: '#96202a', tint: 0.1, names: ['Panggung Bintang', 'Golden Reel Cinemas', 'Starlight Screens', 'Wayang Plaza', 'The Picture House', 'Layar Perak'] },
+  ],
+  aquarium: [
+    { id: 'reef', label: 'Aquarium', accent: '#1d6fa5', tint: 0.12, names: ['Akuarium Samudera', 'Coral City Aquarium', 'Blue Lagoon Aquarium', 'Laut Dalam', 'The Reef Room'] },
+  ],
+  themepark: [
+    { id: 'fun', label: 'Theme park', accent: '#e76f51', tint: 0.1, names: ['Taman Tema Angkasa', 'Skyrise Funland', 'Wonder Peak Park', 'Planet Pelangi', 'Dunia Ria'] },
+  ],
   hall: [
     { id: 'velvet', label: 'Event hall', accent: '#96202a', tint: 0.1, curtain: 'rgba(150,30,40,0.8)' },
     { id: 'royal', label: 'Event hall', accent: '#2a3f96', tint: 0.1, curtain: 'rgba(40,60,150,0.8)' },

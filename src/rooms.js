@@ -429,3 +429,154 @@ export function liftCar(cx, cy, cw, ch, z, type, riders, open, seed) {
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
   if (half - gap > z) { ctx.fillRect(cx + 1 * z, cy + 2.6 * z, Math.max(0, half - gap), 0.8 * z); ctx.fillRect(cx + 1 * z + half + gap, cy + 2.6 * z, Math.max(0, half - gap), 0.8 * z); }
 }
+
+// ---- Attractions (Sprint 14) -----------------------------------------------------------------------
+// `on` is true while let and open; `crowd` is a cinema's audience this hour.
+const NEON = ['#ff4fa3', '#4fe3ff', '#ffe14f', '#7dff6b'];
+export function arcade(r, z, st, on) {
+  ctx.fillStyle = mix('#2a1f3d', '#120c1f', night() * 0.4); ctx.fillRect(r.x, r.y, r.w, r.h);
+  const floor = r.y + r.h - 6 * z;
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; for (let x = r.x; x < r.x + r.w; x += 6 * z) ctx.fillRect(x, floor, 3 * z, 4 * z);   // checker floor
+  // A neon sign that flickers on.
+  const blink = reduced || !on ? 1 : (Math.floor(now / 600 + st.id) % 7 === 0 ? 0.4 : 1);
+  ctx.save(); ctx.globalAlpha = on ? blink : 0.25;
+  ctx.fillStyle = NEON[st.id % 4]; ctx.font = `800 ${(5 * z).toFixed(1)}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.shadowColor = NEON[st.id % 4]; ctx.shadowBlur = on ? 6 * z : 0;
+  ctx.fillText('ARCADE', r.x + r.w / 2, r.y + 7 * z);
+  ctx.restore();
+  // Three cabinets with glowing screens, and players at two of them.
+  const n = 3, cw = 9 * z, gap = (r.w - n * cw) / (n + 1);
+  for (let i = 0; i < n; i++) {
+    const x = r.x + gap + i * (cw + gap);
+    ctx.fillStyle = ['#d64545', '#2f6fb3', '#7c4dbd'][i % 3]; rr(x, floor - 17 * z, cw, 17 * z, 1.4 * z); ctx.fill();
+    const scr = on && !reduced ? NEON[(i + Math.floor(now / 400)) % 4] : on ? NEON[i % 4] : '#1b1d24';
+    ctx.fillStyle = scr; ctx.fillRect(x + 1.4 * z, floor - 15 * z, cw - 2.8 * z, 6 * z);
+    ctx.fillStyle = '#1b1d24'; ctx.fillRect(x + 1 * z, floor - 8 * z, cw - 2 * z, 1.6 * z);
+    ctx.fillStyle = '#ffe14f'; ctx.beginPath(); ctx.arc(x + cw / 2, floor - 8.6 * z, 0.9 * z, 0, Math.PI * 2); ctx.fill();
+    if (on && i < 2) drawPerson(ctx, x + cw + 1.6 * z, floor, z * 0.9, lookFor(st.id * 5 + i), reduced ? 0 : now / 250 + i, -1, { still: true });
+  }
+}
+
+export function cinema(r, z, st, on, crowd) {
+  const showing = on && crowd > 0;
+  ctx.fillStyle = mix('#3b1d24', '#160a0e', showing ? 0.6 : 0.1); ctx.fillRect(r.x, r.y, r.w, r.h);
+  const floor = r.y + r.h - 6 * z;
+  // The screen: blank, or a film flickering through scenes.
+  const sx = r.x + r.w * 0.2, sw = r.w * 0.6, sy = r.y + 4 * z, sh = r.h * 0.38;
+  ctx.fillStyle = '#d9d4c7'; ctx.fillRect(sx - 1 * z, sy - 1 * z, sw + 2 * z, sh + 2 * z);
+  if (showing) {
+    const scene = reduced ? 0 : Math.floor(now / 1400 + st.id) % 3;
+    const sky = ['#7fb8e8', '#f4a261', '#2a3f6e'][scene];
+    ctx.fillStyle = sky; ctx.fillRect(sx, sy, sw, sh);
+    ctx.fillStyle = ['#3f8a4a', '#8a5a2b', '#1b1d24'][scene]; ctx.fillRect(sx, sy + sh * 0.65, sw, sh * 0.35);
+    const hx = sx + sw * (reduced ? 0.4 : 0.2 + 0.6 * (((now / 5000) + st.id * 0.3) % 1));
+    ctx.fillStyle = '#1b1d24'; ctx.fillRect(hx - 1 * z, sy + sh * 0.45, 2 * z, sh * 0.25); ctx.beginPath(); ctx.arc(hx, sy + sh * 0.4, 1.4 * z, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.globalAlpha = 0.12; ctx.fillStyle = '#fff6d8';                 // the projector beam
+    ctx.beginPath(); ctx.moveTo(r.x + r.w - 3 * z, r.y + 4 * z); ctx.lineTo(sx + sw, sy); ctx.lineTo(sx + sw, sy + sh); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  } else { ctx.fillStyle = '#f4f1e8'; ctx.fillRect(sx, sy, sw, sh); }
+  // Curtains, and rows of red seats filling with the audience.
+  ctx.fillStyle = '#96202a'; ctx.fillRect(sx - 4 * z, sy - 2 * z, 4 * z, sh + 4 * z); ctx.fillRect(sx + sw, sy - 2 * z, 4 * z, sh + 4 * z);
+  const seats = Math.max(8, Math.round(r.w / (4 * z))), filled = showing ? Math.min(1, crowd / 80) : 0;
+  for (let i = 0; i < seats; i++) {
+    const x = r.x + (i + 0.5) * r.w / seats;
+    if (h01(st.id + i, 83) < filled) {
+      const look = lookFor(st.id * 17 + i);
+      ctx.fillStyle = look.skin; ctx.beginPath(); ctx.arc(x, floor - 6.6 * z, 1.4 * z, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = look.hair; ctx.beginPath(); ctx.arc(x, floor - 7.1 * z, 1.4 * z, Math.PI, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#b0303c'; rr(x - 1.8 * z, floor - 5 * z, 3.6 * z, 5 * z, 0.8 * z); ctx.fill();
+  }
+  // A popcorn stand by the door.
+  const px = r.x + 3 * z;
+  ctx.fillStyle = '#f4f1e8'; ctx.fillRect(px, floor - 9 * z, 5 * z, 9 * z);
+  ctx.fillStyle = '#d64545'; for (let k = 0; k < 3; k++) ctx.fillRect(px + k * 1.8 * z, floor - 9 * z, 0.9 * z, 9 * z);
+  ctx.fillStyle = '#ffe7a3'; ctx.beginPath(); ctx.arc(px + 2.5 * z, floor - 9.5 * z, 2.2 * z, Math.PI, 0); ctx.fill();
+}
+
+export function aquarium(r, z, st, on) {
+  ctx.fillStyle = mix('#0f2a3d', '#071521', night() * 0.5); ctx.fillRect(r.x, r.y, r.w, r.h);
+  const floor = r.y + r.h - 6 * z;
+  // The tank: deep blue water with light rays, sand, coral and weed.
+  const tx = r.x + 3 * z, tw = r.w - 6 * z, ty = r.y + 3 * z, th = floor - r.y - 6 * z;
+  const g = ctx.createLinearGradient(0, ty, 0, ty + th);
+  g.addColorStop(0, on ? '#4fb3e8' : '#2b5f80'); g.addColorStop(1, on ? '#1d5f9a' : '#163a52');
+  ctx.fillStyle = g; ctx.fillRect(tx, ty, tw, th);
+  if (on) { ctx.save(); ctx.globalAlpha = 0.12; ctx.fillStyle = '#ffffff';
+    for (let k = 0; k < 3; k++) { const x = tx + tw * (0.2 + k * 0.3); ctx.beginPath(); ctx.moveTo(x, ty); ctx.lineTo(x + 6 * z, ty); ctx.lineTo(x + 14 * z, ty + th); ctx.lineTo(x + 6 * z, ty + th); ctx.fill(); }
+    ctx.restore(); }
+  ctx.fillStyle = '#e0c08a'; ctx.beginPath(); ctx.moveTo(tx, ty + th);
+  for (let x = 0; x <= tw; x += 6 * z) ctx.lineTo(tx + x, ty + th - 3 * z - Math.sin(x / (8 * z) + st.id) * 1.4 * z);
+  ctx.lineTo(tx + tw, ty + th); ctx.fill();
+  for (let k = 0; k < 4; k++) {
+    const x = tx + tw * (0.1 + k * 0.26), sway = reduced ? 0 : Math.sin(now / 700 + k) * 1.4 * z;
+    ctx.strokeStyle = k % 2 ? '#3f8a4a' : '#5cb85c'; ctx.lineWidth = Math.max(1, 1.4 * z); ctx.beginPath();
+    ctx.moveTo(x, ty + th - 2 * z); ctx.quadraticCurveTo(x + sway, ty + th - 8 * z, x + sway * 1.5, ty + th - 13 * z); ctx.stroke();
+  }
+  ctx.fillStyle = '#f28ab2'; for (let k = 0; k < 2; k++) { const x = tx + tw * (0.35 + k * 0.4); ctx.beginPath(); ctx.arc(x, ty + th - 3 * z, 2.6 * z, Math.PI, 0); ctx.fill(); }
+  // Fish swimming back and forth, a turtle, bubbles rising.
+  if (on) {
+    for (let k = 0; k < 6; k++) {
+      const speed = 0.04 + h01(st.id, k + 90) * 0.05, dir = k % 2 ? 1 : -1;
+      const u = reduced ? h01(st.id, k + 91) : ((now / 1000) * speed + h01(st.id, k + 91)) % 1;
+      const x = dir > 0 ? tx + u * tw : tx + tw - u * tw, y = ty + th * (0.18 + 0.55 * h01(st.id, k + 92));
+      ctx.fillStyle = ['#ffb703', '#ff6b6b', '#ffffff', '#ffd166', '#4ade80', '#a78bfa'][k];
+      ctx.beginPath(); ctx.ellipse(x, y, 2.6 * z, 1.4 * z, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(x - dir * 2.2 * z, y); ctx.lineTo(x - dir * 4 * z, y - 1.4 * z); ctx.lineTo(x - dir * 4 * z, y + 1.4 * z); ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    for (let k = 0; k < 5; k++) {
+      const p = reduced ? 0.5 : ((now / 2500) + h01(st.id, k + 95)) % 1;
+      ctx.beginPath(); ctx.arc(tx + tw * (0.15 + k * 0.18), ty + th * (1 - p), (0.6 + p * 0.6) * z, 0, Math.PI * 2); ctx.fill();
+    }
+    // Visitors watching, in silhouette against the glass.
+    for (let k = 0; k < 3; k++) { ctx.fillStyle = 'rgba(8,20,30,0.8)'; const x = r.x + r.w * (0.2 + k * 0.3);
+      ctx.fillRect(x - 1.8 * z, floor - 8 * z, 3.6 * z, 8 * z); ctx.beginPath(); ctx.arc(x, floor - 9.8 * z, 1.8 * z, 0, Math.PI * 2); ctx.fill(); }
+  }
+  ctx.strokeStyle = '#9aa7b4'; ctx.lineWidth = Math.max(1, 1.2 * z); ctx.strokeRect(tx, ty, tw, th);
+}
+
+// The theme park: two floors tall. A Ferris wheel turning on the left, a roller coaster whose car
+// runs its track on the right, and strings of coloured lights.
+export function themepark(r, z, st, on) {
+  const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
+  g.addColorStop(0, mix('#5aa9e6', '#1c2a55', night())); g.addColorStop(1, mix('#bde0fe', '#2c3e70', night()));
+  ctx.fillStyle = g; ctx.fillRect(r.x, r.y, r.w, r.h);
+  const floor = r.y + r.h - 6 * z;
+  ctx.fillStyle = '#6bbf59'; ctx.fillRect(r.x, floor - 2 * z, r.w, 2 * z);
+  // Ferris wheel.
+  const cx = r.x + r.w * 0.27, cy = r.y + r.h * 0.42, R = Math.min(r.w * 0.22, r.h * 0.36);
+  const turn = on && !reduced ? now / 4000 : 0.2;
+  ctx.strokeStyle = '#4a5568'; ctx.lineWidth = Math.max(1, 1.8 * z);                  // a steel rim that reads on any sky
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.lineWidth = Math.max(1, 1.4 * z);
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx - R * 0.6, floor - 2 * z); ctx.moveTo(cx, cy); ctx.lineTo(cx + R * 0.6, floor - 2 * z); ctx.stroke();
+  for (let k = 0; k < 8; k++) {
+    const a = turn + k * Math.PI / 4, px = cx + Math.cos(a) * R, py = cy + Math.sin(a) * R;
+    ctx.strokeStyle = 'rgba(74,85,104,0.7)'; ctx.lineWidth = Math.max(1, 0.8 * z); ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
+    ctx.fillStyle = ['#e63946', '#ffb703', '#2a9d8f', '#8338ec'][k % 4]; rr(px - 2.4 * z, py, 4.8 * z, 3.6 * z, z); ctx.fill();
+  }
+  ctx.fillStyle = '#4a5568'; ctx.beginPath(); ctx.arc(cx, cy, 2.2 * z, 0, Math.PI * 2); ctx.fill();
+  // Roller coaster: a track of hills, supports, and a car running along it.
+  const x0 = r.x + r.w * 0.5, x1 = r.x + r.w - 3 * z, base = floor - 3 * z;
+  const trackY = (x) => base - (r.h * 0.18 + r.h * 0.22 * (0.5 + 0.5 * Math.sin((x - x0) / (x1 - x0) * Math.PI * 3 - 1)));
+  ctx.strokeStyle = '#7d8a9b'; ctx.lineWidth = Math.max(1, 0.8 * z);
+  for (let x = x0; x <= x1; x += 5 * z) { ctx.beginPath(); ctx.moveTo(x, trackY(x)); ctx.lineTo(x, base); ctx.stroke(); }
+  ctx.strokeStyle = '#e63946'; ctx.lineWidth = Math.max(1, 1.6 * z); ctx.beginPath();
+  for (let x = x0; x <= x1; x += 2 * z) (x === x0 ? ctx.moveTo(x, trackY(x)) : ctx.lineTo(x, trackY(x)));
+  ctx.stroke();
+  if (on) {
+    const u = reduced ? 0.3 : (now / 3500 + h01(st.id, 97)) % 1, x = x0 + u * (x1 - x0);
+    ctx.fillStyle = '#ffb703'; rr(x - 3.5 * z, trackY(x) - 3.4 * z, 7 * z, 3.4 * z, z); ctx.fill();
+    ctx.fillStyle = '#f2c9a0'; ctx.beginPath(); ctx.arc(x - 1.6 * z, trackY(x) - 4.2 * z, 1.1 * z, 0, Math.PI * 2); ctx.arc(x + 1.6 * z, trackY(x) - 4.2 * z, 1.1 * z, 0, Math.PI * 2); ctx.fill();
+  }
+  // Strings of lights, twinkling at night.
+  for (let k = 0; k < 24; k++) {
+    const x = r.x + (k + 0.5) * r.w / 24, y = r.y + 4 * z + Math.sin(k * 0.8) * 1.6 * z;
+    const lit = on && (reduced || (Math.floor(now / 300) + k) % 3 !== 0);
+    ctx.fillStyle = lit ? NEON[k % 4] : 'rgba(255,255,255,0.3)';
+    ctx.beginPath(); ctx.arc(x, y, (lit && night() > 0.4 ? 1.1 : 0.8) * z, 0, Math.PI * 2); ctx.fill();
+  }
+  // Visitors at the gate.
+  if (on) for (let k = 0; k < 4; k++) drawPerson(ctx, r.x + r.w * (0.46 + k * 0.035), floor - 2 * z, z, lookFor(st.id * 3 + k), reduced ? 0 : now / 300 + k, 1, { still: reduced });
+}

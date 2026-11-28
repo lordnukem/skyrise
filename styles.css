@@ -84,6 +84,10 @@
   --transit: #3f6f8f;
   --clinic: #e8eef3;
   --plant: #9a9c86;
+  --arcade: #3b2a56;
+  --cinema: #5a2a33;
+  --aquarium: #1d4f73;
+  --themepark: #6aa9de;
   --soil: #7a5f45;
   --soil-dark: #5a4431;
   --dug: #a39b8e;
@@ -148,6 +152,14 @@
     --transit: #24465c;
     --clinic: #7f8c98;
     --plant: #5c5e4e;
+  --arcade: #2a1f3d;
+  --cinema: #3b1d24;
+  --aquarium: #0f2a3d;
+  --themepark: #2c3e70;
+    --arcade: #2a1f3d;
+    --cinema: #3b1d24;
+    --aquarium: #0f2a3d;
+    --themepark: #2c3e70;
     --soil: #3e3024;
     --soil-dark: #2b2119;
     --dug: #59544c;

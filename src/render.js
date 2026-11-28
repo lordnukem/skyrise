@@ -27,7 +27,8 @@ const PALETTE_KEYS = ['sky-top', 'sky-bottom', 'night-top', 'night-bottom', 'hor
   'kerb', 'grid-line', 'wall-dark', 'glass', 'window-lit', 'lobby', 'office', 'shop', 'flat', 'stairs', 'shaft', 'express', 'security', 'car',
   'food', 'escalator', 'slab',
   'hotel', 'hall', 'housekeeping', 'servicelift', 'parking', 'transit', 'clinic', 'plant', 'soil', 'soil-dark', 'dug',
-  'person', 'unreach', 'ghost-ok', 'ghost-bad', 'fg', 'muted', 'good', 'warn', 'danger', 'float-bg'];
+  'person', 'unreach', 'ghost-ok', 'ghost-bad', 'fg', 'muted', 'good', 'warn', 'danger', 'float-bg',
+  'arcade', 'cinema', 'aquarium', 'themepark'];
 
 const PLACE_MS = 180, DUST_MS = 420, FLOAT_MS = 1000, FLOAT_RISE = 22;
 const SHIRTS = ['#e76f51', '#2a9d8f', '#e9c46a', '#8ecae6', '#cdb4db', '#f4a261'];
@@ -315,7 +316,7 @@ export function createRenderer(canvas) {
     tones.wall = mix(palette['wall-dark'], dim, n * 0.4);
     tones.glass = mix(palette.glass, '#243357', n * 0.75);
     for (const k of ['lobby', 'office', 'shop', 'flat', 'stairs', 'shaft', 'express', 'security', 'food', 'escalator', 'slab',
-      'hotel', 'hall', 'housekeeping', 'servicelift', 'clinic', 'plant']) tones[k] = mix(palette[k], dim, n * 0.42 + wd * 0.35);
+      'hotel', 'hall', 'housekeeping', 'servicelift', 'clinic', 'plant', 'arcade', 'cinema', 'aquarium', 'themepark']) tones[k] = mix(palette[k], dim, n * 0.42 + wd * 0.35);
     tones.awning = mix('#ffffff', dim, n * 0.5);
     tones.car = palette.car;
     tones.person = palette.person;
@@ -1074,7 +1075,8 @@ export function createRenderer(canvas) {
         rooms.bareFloor(r, z, CELL_W);
         return;
       }
-      case 'office': case 'shop': case 'flat': case 'food': case 'hotel': case 'hall': {
+      case 'office': case 'shop': case 'flat': case 'food': case 'hotel': case 'hall':
+      case 'arcade': case 'cinema': case 'aquarium': case 'themepark': {
         const vacant = !st.occupied;
         // A let unit wears its tenant's business (G-37); a vacant one stays the plain "to let" shell.
         const biz = vacant ? null : tenantOf(st);
@@ -1169,6 +1171,11 @@ export function createRenderer(canvas) {
             drawGlyph(biz.glyph, r.x + r.w - 9 * z, r.y + 6 * z + r.h * 0.16, z, bt.accent);
             drawName(st, r.x + 3 * z, r.y + 3 * z, r.w - 10 * z, z);
           }
+        } else if (st.type === 'arcade' || st.type === 'cinema' || st.type === 'aquarium' || st.type === 'themepark') {
+          // Sprint 14: the attractions, drawn at every zoom; their name on a sign when zoomed in.
+          const open = !vacant && !st.fire && !st.burnt;
+          rooms[st.type](r, z, st, open, state.crowds[st.id] || 0);
+          if (biz) drawName(st, r.x + 3 * z, r.y + r.h - 3 * z, r.w - 12 * z, z);
         } else if (st.type === 'hotel' && z >= rooms.DETAIL_ZOOM) {
           rooms.hotel(r, z, st, biz, !vacant, !!st.dirty);                          // Sprint 12
         } else if (st.type === 'hall' && z >= rooms.DETAIL_ZOOM) {

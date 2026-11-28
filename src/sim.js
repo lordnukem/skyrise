@@ -9,7 +9,7 @@ import {
   WAIT_PENALTY, WALK_PENALTY_PER_FLOOR,
   HAPPY_NEUTRAL, HAPPY_GOOD, HAPPY_POOR, HAPPY_FALL, HAPPY_RISE, LEAVE_AT, LEAVE_TICKS,
   STAR_REQUIRES, UNLOCK_AT, LIFT_MAX_CARS, LIFT_CAR_COST, SKY_LOBBY_EVERY, RENT_LEVELS, RENT_ORDER, MOOD_TAKE, TRADE_RANGE, TRADE_POOR_SHARE, TRADE_PENALTY,
-  WALK_STEPS, GIVE_UP_HOURS, STRESS_TENSE, STRESS_HIGH, FOOD_RANGE, MEALS, NOISE_PENALTY, NOISY_TYPES, ESCALATOR_WALK,
+  WALK_STEPS, GIVE_UP_HOURS, STRESS_TENSE, STRESS_HIGH, FOOD_RANGE, MEALS, NOISE_PENALTY, IMPACTS, NOISE_SENSITIVE, ATTRACTIONS, CINEMA_SHOWS, CINEMA_VISITOR_SHARE, CINEMA_POP_SHARE, POWER_PRICE, VACANT_POWER, GRID_SUPPLY, PLANT_SUPPLY, BROWNOUT_TAKE, BROWNOUT_MOOD, APPROVAL_BASE, APPROVAL_FIRE, APPROVAL_BURNT, APPROVAL_POOR, APPROVAL_POOR_MAX, APPROVAL_OBJECT, OBJECTION_COST, APPROVAL_BLOCK, APPROVAL_PRESS, APPROVAL_POPULAR, POPULAR_VISITORS, SPRINKLER_RISK, PRESTIGE_CAP, ESCALATOR_WALK,
   FLOORS_AT_STARS, BASEMENT_LEVELS, DIG_COST, HOTEL_CHECKIN, HOTEL_CHECKOUT, HOTEL_CHECKIN_CHANCE, HOTEL_CHECKOUT_CHANCE,
   HOTEL_WEEKEND_FILL, HOUSEKEEPING_RANGE, CLEAN_PER_HOUR, STAFF_LIFT_PENALTY, HALL_EVENTS, HALL_SEATS, HALL_POP_SHARE,
   PARKING_USERS, PERK_BONUS, CLINIC_RANGE, PLANT_RANGE, TRANSIT_VISITORS, GUIDE_OFFICES, NAME_MAX,
@@ -47,7 +47,7 @@ export function newGame() {
 }
 
 function newQuarter(starsAt) {
-  return { income: { office: 0, shop: 0, flat: 0, food: 0, hotel: 0, hall: 0 }, upkeep: 0, left: 0, loan: 0, starsAt };
+  return { income: { office: 0, shop: 0, flat: 0, food: 0, hotel: 0, hall: 0, arcade: 0, cinema: 0, aquarium: 0, themepark: 0 }, upkeep: 0, power: 0, left: 0, loan: 0, starsAt };
 }
 
 function addStructure(s, type, col, floor) {
@@ -157,14 +157,23 @@ export function canPlace(s, type, col, floor, grid = buildGrid(s)) {
       if (!grid.has(key(col + dx, floor - 1)) && !slabAt(col + dx, floor) && !beside) return { ok: false, reason: 'Needs a floor beneath it' };
     }
   }
-  if (s.cash < t.cost) return { ok: false, reason: `Need $${t.cost}` };
+  // Sprint 14: the neighbours. Below APPROVAL_BLOCK no new attraction gets a permit.
+  if (ATTRACTIONS.includes(type) && (s.approval ?? APPROVAL_BASE) < APPROVAL_BLOCK) return { ok: false, reason: `The neighbours object: approval is below ${APPROVAL_BLOCK}` };
+  const cost = costOf(s, type);
+  if (s.cash < cost) return { ok: false, reason: `Need $${cost}` };
   return { ok: true };
+}
+
+// What a type costs to build now: its price, or OBJECTION_COST x while approval is below APPROVAL_OBJECT.
+export function costOf(s, type) {
+  const c = TYPES[type].cost;
+  return (s.approval ?? APPROVAL_BASE) < APPROVAL_OBJECT ? Math.round(c * OBJECTION_COST) : c;
 }
 
 export function place(s, type, col, floor) {
   const res = canPlace(s, type, col, floor);
   if (!res.ok) return res;
-  s.cash -= TYPES[type].cost;
+  s.cash -= costOf(s, type);
   if (type !== 'floor') {
     // Slabs under the new structure are built over and go.
     const covered = new Set(cellsOf({ type, col, floor }).map(([c, f]) => key(c, f)));
@@ -473,7 +482,14 @@ function refreshDerived(s, reach, grid = buildGrid(s)) {
   for (const u of units) if (u.occupied) pop += TYPES[u.type].people;
   s.population = pop;
   s.facilities = new Set(s.structures.filter(x => TYPES[x.type].kind === 'service' && reach.has(x.id)).map(x => x.type));
-  s.visitors = shopVisitors(pop) + (s.facilities.has('transit') ? TRANSIT_VISITORS : 0) + (s.facilities.has('landmark') ? LANDMARK_VISITORS : 0);
+  // Sprint 14: the tower's impacts on its people and its neighbours.
+  s.approval = approvalOf(s);
+  s.power = powerOf(s, reach);
+  s.brownout = s.power.demand > s.power.supply;
+  s.prestige = prestigeOf(s, reach);
+  const draw = s.structures.reduce((n, x) => n + (TYPES[x.type].draw && x.occupied && !x.fire && reach.has(x.id) ? TYPES[x.type].draw : 0), 0);
+  const base = shopVisitors(pop) + (s.facilities.has('transit') ? TRANSIT_VISITORS : 0) + (s.facilities.has('landmark') ? LANDMARK_VISITORS : 0) + draw;
+  s.visitors = s.approval >= APPROVAL_POPULAR ? Math.round(base * POPULAR_VISITORS) : base;
   const cars = shafts.reduce((n, sh) => n + sh.cars, 0);
   const capacity = cars > 0 ? cars * ELEVATOR_CAPACITY : STAIR_ONLY_CAPACITY;
   s.strain = pop / capacity;
@@ -481,7 +497,8 @@ function refreshDerived(s, reach, grid = buildGrid(s)) {
   s.rating = computeRating(pop, s.strain, units.length ? unreachable / units.length : 0, s.facilities);
   if (s.vip?.review !== 'good') s.rating = Math.min(s.rating, STAR_VIP - 1);   // G-27: the VIP gates STAR_VIP
   if (s.wonAt == null && s.rating === 5 && s.facilities.has('landmark')) s.wonAt = s.tick;   // G-28: crowned
-  s.noisy = noisyFlats(s, grid);
+  s.noise = noiseOf(s, grid);
+  s.noisy = new Set(s.noise.keys());
   s.diners = dinersOf(s, reach, hourOf(s.tick));
   s.crowds = crowdsOf(s, reach, hourOf(s.tick), isWeekend(s.tick));
   s.perks = perksOf(s, reach);
@@ -489,20 +506,96 @@ function refreshDerived(s, reach, grid = buildGrid(s)) {
   syncTransit(s, reach, shafts);
 }
 
-// Flats and hotel rooms with a shop, food court or lift cell directly beside them on their floor.
-function noisyFlats(s, grid) {
-  const out = new Set();
-  const noisy = (c, f) => { const o = grid.get(key(c, f)); return !!o && NOISY_TYPES.includes(o.type); };
+// Sprint 14: noise. Every source of level L marks the cells it is heard in: L right beside it on
+// its floors, one less per cell of gap, one less per floor up or down. A noise-sensitive unit hears
+// the loudest of its cells. Returns Map id -> level heard (only units that hear something).
+function noiseOf(s, grid) {
+  const heard = new Map();                      // cell key -> loudest level heard there
+  for (const src of s.structures) {
+    const L = IMPACTS[src.type]?.noise || 0;
+    if (!L || src.burnt) continue;
+    const t = TYPES[src.type], top = src.floor + t.h - 1;
+    for (let f = src.floor - (L - 1); f <= top + (L - 1); f++) {
+      const df = f < src.floor ? src.floor - f : f > top ? f - top : 0;
+      const reachCells = L - df;
+      for (let c = src.col - reachCells; c <= src.col + t.w - 1 + reachCells; c++) {
+        const inside = c >= src.col && c < src.col + t.w;
+        if (inside && df === 0) continue;                          // its own cells
+        const gap = c < src.col ? src.col - c - 1 : c >= src.col + t.w ? c - (src.col + t.w) : 0;
+        const level = L - df - gap;
+        if (level <= 0) continue;
+        const k = key(c, f);
+        if ((heard.get(k) || 0) < level) heard.set(k, level);
+      }
+    }
+  }
+  const out = new Map();
   for (const st of s.structures) {
-    if ((st.type === 'flat' || st.type === 'hotel') && (noisy(st.col - 1, st.floor) || noisy(st.col + TYPES[st.type].w, st.floor))) out.add(st.id);
+    if (!NOISE_SENSITIVE[st.type]) continue;
+    let level = 0;
+    for (const [c, f] of cellsOf(st)) level = Math.max(level, heard.get(key(c, f)) || 0);
+    if (level) out.set(st.id, level);
   }
   return out;
+}
+// Happiness a unit loses to the noise it hears.
+export const noisePenalty = (s, st) => (s.noise?.get(st.id) || 0) * NOISE_PENALTY * (NOISE_SENSITIVE[st.type] || 0);
+
+// The neighbours' approval, 0..100: APPROVAL_BASE plus each structure's approval impact, less
+// burning units, burnt shells and (up to a cap) poor units.
+export function approvalOf(s) {
+  let a = APPROVAL_BASE, poor = 0;
+  for (const st of s.structures) {
+    if (st.fire) a += APPROVAL_FIRE;
+    else if (st.burnt) a += APPROVAL_BURNT;
+    else a += IMPACTS[st.type]?.approval || 0;
+    if (TYPES[st.type].kind === 'unit' && st.occupied && !st.fire && happyBand(st.happy) === 'poor') poor++;
+  }
+  a += Math.max(APPROVAL_POOR_MAX, poor * APPROVAL_POOR);
+  return Math.max(0, Math.min(100, Math.round(a)));
+}
+
+// Power: what the tower draws (vacant units a share, burnt shells nothing), what it can be supplied
+// (the street, plus each reachable plant room), and the hourly bill.
+export function powerOf(s, reach = reachable(s)) {
+  let demand = 0, plants = 0;
+  for (const st of s.structures) {
+    if (st.burnt) continue;
+    const p = IMPACTS[st.type]?.power || 0;
+    demand += TYPES[st.type].kind === 'unit' && !st.occupied ? p * VACANT_POWER : p;
+    if (st.type === 'plant' && reach.has(st.id)) plants++;
+  }
+  demand = Math.round(demand);
+  return { demand, supply: GRID_SUPPLY + plants * PLANT_SUPPLY, bill: Math.round(demand * POWER_PRICE) };
+}
+
+// Prestige the VIP sees: the impacts of reachable structures (let units only while let), capped.
+export function prestigeOf(s, reach = reachable(s)) {
+  let p = 0;
+  for (const st of s.structures) {
+    if (!reach.has(st.id) || st.burnt || st.fire) continue;
+    if (TYPES[st.type].kind === 'unit' && !st.occupied) continue;
+    p += IMPACTS[st.type]?.prestige || 0;
+  }
+  return Math.max(-PRESTIGE_CAP, Math.min(PRESTIGE_CAP, p));
+}
+
+// A unit's fire risk: its type's weight, halved within PLANT_RANGE of a reachable plant room (sprinklers).
+export function fireRiskOf(s, st, plants) {
+  const r = IMPACTS[st.type]?.fire ?? 1;
+  return plants.some(p => Math.abs(p.floor - st.floor) <= PLANT_RANGE) ? r * SPRINKLER_RISK : r;
 }
 
 // Guests per let event hall in an event hour: visitors plus a share of the
 // tower's people, up to the seats, split evenly over the halls.
 function crowdsOf(s, reach, hour, weekend) {
   const out = {};
+  // Sprint 14: a film starts in every let, reachable cinema at the show hours.
+  if (CINEMA_SHOWS[weekend ? 'weekend' : 'weekday'].includes(hour)) {
+    const cinemas = s.structures.filter(x => x.type === 'cinema' && x.occupied && !x.fire && reach.has(x.id));
+    const audience = Math.floor((s.visitors * CINEMA_VISITOR_SHARE + s.population * CINEMA_POP_SHARE) / Math.max(1, cinemas.length));
+    for (const c of cinemas) out[c.id] = Math.min(TYPES.cinema.seats, audience);
+  }
   if (!HALL_EVENTS[weekend ? 'weekend' : 'weekday'].includes(hour)) return out;
   const halls = s.structures.filter(x => x.type === 'hall' && x.occupied && reach.has(x.id));
   if (!halls.length) return out;
@@ -574,7 +667,7 @@ function hotelHour(s, reach, rng) {
       if (inWindow(HOTEL_CHECKOUT) && (hour === HOTEL_CHECKOUT[1] || rng() < HOTEL_CHECKOUT_CHANCE)) {
         r.occupied = false; r.dirty = true;
         const p = nightlyOf(r);
-        paid += p; s.quarter.income.hotel += p;
+        paid += p; s.quarter.income.hotel = (s.quarter.income.hotel || 0) + p;
       }
     } else if (!r.dirty && inWindow(HOTEL_CHECKIN) &&
       rng() < HOTEL_CHECKIN_CHANCE * (weekend ? HOTEL_WEEKEND_FILL : 1) * RENT_LEVELS[r.rentLevel].fill * r.happy / HAPPY_NEUTRAL) {
@@ -652,7 +745,7 @@ export function takeOf(s, st) {
   const trade = (t.perVisitor ? t.perVisitor * s.visitors : 0) + diners;
   // S7-4: shops and food courts lose trade when most of the people near them are poor.
   const hurt = (t.perVisitor || t.perDiner) && nearbyPoorShare(s, st) > TRADE_POOR_SHARE ? TRADE_PENALTY : 1;
-  return Math.round((t.rent + trade * hurt + guests) * RENT_LEVELS[st.rentLevel].take * MOOD_TAKE[happyBand(st.happy)]);
+  return Math.round((t.rent + trade * hurt + guests) * RENT_LEVELS[st.rentLevel].take * MOOD_TAKE[happyBand(st.happy)] * (s.brownout ? BROWNOUT_TAKE : 1));
 }
 // Share of the let people within TRADE_RANGE floors of `st` who are poor (0 when nobody is near).
 export function nearbyPoorShare(s, st, range = TRADE_RANGE) {
@@ -732,7 +825,7 @@ export function stepTick(s, rng = Math.random) {
         st.occupied = true;
         st.tenant += 1;                                                    // a new tenant may bring a new business
         // A flat sells once; after the owner leaves, the next buyer pays them, not you.
-        if (t.price && !st.sold) { st.sold = true; const p = priceOf(st); sales += p; s.quarter.income[st.type] += p; }
+        if (t.price && !st.sold) { st.sold = true; const p = priceOf(st); sales += p; s.quarter.income[st.type] = (s.quarter.income[st.type] || 0) + p; }
       }
     }
     if (t.upkeep) upkeep += t.upkeep;
@@ -743,10 +836,11 @@ export function stepTick(s, rng = Math.random) {
   for (const st of s.structures) {
     const sv = service[st.id];
     if (!sv) continue;
-    const noise = s.noisy.has(st.id) ? NOISE_PENALTY : 0;
+    const noise = noisePenalty(s, st);
     const staff = s.cleaners.get(st.id)?.guestLift ? STAFF_LIFT_PENALTY : 0;
+    const dark = s.brownout ? BROWNOUT_MOOD : 0;
     const target = Math.max(0, Math.min(100, 100 - WAIT_PENALTY * sv.wait - WALK_PENALTY_PER_FLOOR * sv.walk + RENT_LEVELS[st.rentLevel].happy
-      - noise - staff + perkBonus(s, st.id)));
+      - noise - staff - dark + perkBonus(s, st.id)));
     st.happy += (target - st.happy) * (target < st.happy ? HAPPY_FALL : HAPPY_RISE);
     if (!st.occupied || st.fire) { st.unhappy = 0; continue; }           // the tenants of a burning unit are out
     st.unhappy = st.happy < LEAVE_AT ? st.unhappy + 1 : 0;
@@ -763,7 +857,8 @@ export function stepTick(s, rng = Math.random) {
   if (vipCalls && hourOf(s.tick) === VIP_HOUR && Math.floor((s.tick % QUARTER_TICKS) / HOURS_PER_DAY) === VIP_DAY - 1) {
     let best = -1;
     for (const r of s.structures) if (TYPES[r.type].nightly && !r.dirty && !r.burnt && reach.has(r.id)) best = Math.max(best, r.happy);
-    vip = best >= HAPPY_GOOD ? 'good' : 'poor';
+    // Sprint 14: the tower's prestige lifts (or sinks) the best room; bad press sinks the review.
+    vip = best >= 0 && best + (s.prestige || 0) >= HAPPY_GOOD && (s.approval ?? APPROVAL_BASE) >= APPROVAL_PRESS ? 'good' : 'poor';
     s.vip = { review: vip, quarter: quarterOf(s.tick) };
   }
   refreshDerived(s, reach, grid);
@@ -773,8 +868,12 @@ export function stepTick(s, rng = Math.random) {
     if (t.kind !== 'unit' || !st.occupied || st.fire) continue;          // no income while it burns
     const take = takeOf(s, st);
     income += take;
-    s.quarter.income[st.type] += take;
+    s.quarter.income[st.type] = (s.quarter.income[st.type] || 0) + take;
   }
+  // Sprint 14: the power bill, paid with the upkeep.
+  const bill = s.power?.bill || 0;
+  upkeep += bill;
+  s.quarter.power = (s.quarter.power || 0) + bill;
   s.quarter.upkeep += upkeep;
   s.quarter.left += left;
   s.lastNet = income - upkeep;
@@ -797,7 +896,7 @@ export function stepTick(s, rng = Math.random) {
       else { borrowed = LOAN_AMOUNT; s.loan = { owed: Math.round(LOAN_AMOUNT * LOAN_INTEREST) }; s.cash += borrowed; }
     }
     report = {
-      quarter: quarterOf(s.tick - 1), income: { ...q.income }, upkeep: q.upkeep, net: total - q.upkeep,
+      quarter: quarterOf(s.tick - 1), income: { ...q.income }, upkeep: q.upkeep, power: q.power || 0, net: total - q.upkeep,
       starsBefore: q.starsAt, starsAfter: s.rating, left: q.left,
       loan: q.loan, borrowed, owed: s.loan ? s.loan.owed : 0, over: s.over,
     };
@@ -809,8 +908,14 @@ export function stepTick(s, rng = Math.random) {
   let fire = null;
   if (isUnlocked(s, 'security')) {
     const lets = s.structures.filter(x => TYPES[x.type].kind === 'unit' && x.occupied && !x.fire && !x.burnt);
-    if (lets.length >= FIRE_MIN_UNITS && rng() < FIRE_CHANCE) {
-      fire = lets[Math.min(lets.length - 1, Math.floor(rng() * lets.length))];
+    // Sprint 14: risky units (food courts, the theme park) burn more often; sprinklers halve it.
+    const plants = s.structures.filter(x => x.type === 'plant' && reach.has(x.id));
+    const risks = lets.map(x => fireRiskOf(s, x, plants));
+    const total = risks.reduce((a, b) => a + b, 0);
+    if (lets.length >= FIRE_MIN_UNITS && rng() < FIRE_CHANCE * (total / lets.length)) {
+      let pick = rng() * total, i = 0;
+      while (i < lets.length - 1 && pick >= risks[i]) { pick -= risks[i]; i++; }
+      fire = lets[i];
       fire.fire = 1;
     }
   }
@@ -1055,6 +1160,7 @@ export function deserialize(blob) {
     s.quarter = newQuarter(Number.isInteger(q.starsAt) ? q.starsAt : 1);
     for (const k in s.quarter.income) if (Number.isFinite(q.income[k])) s.quarter.income[k] = q.income[k];
     if (Number.isFinite(q.upkeep)) s.quarter.upkeep = q.upkeep;
+    if (Number.isFinite(q.power)) s.quarter.power = q.power;
     if (Number.isInteger(q.left)) s.quarter.left = q.left;
     if (Number.isFinite(q.loan)) s.quarter.loan = q.loan;
   }

@@ -3,7 +3,7 @@
 // so nothing reaches the state until the caller acts on `place: true`.
 
 import { TYPES } from './constants.js';
-import { canPlace, buildGrid } from './sim.js';
+import { canPlace, buildGrid, costOf } from './sim.js';
 
 // A lift cell that extends a run of the same lift type directly above or below.
 function extendsShaft(grid, type, col, floor) {
@@ -20,5 +20,5 @@ export function draftTap(s, draft, tool, col, floor) {
   if (!res.ok) return { draft: null, place: false, reason: res.reason };
   if (draft && draft.tool === tool && draft.col === col && draft.floor === floor) return { draft: null, place: true };
   if (t.span && extendsShaft(grid, tool, col, floor)) return { draft: null, place: true };
-  return { draft: { tool, col, floor, cost: t.cost }, place: false };
+  return { draft: { tool, col, floor, cost: costOf(s, tool) }, place: false };
 }
