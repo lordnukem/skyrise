@@ -18,7 +18,9 @@ import { sunAt, trafficLevel, lookFor, SKINS, HAIRS, SHIRTS as SHIRTS10 } from '
 import { trackFor, FESTIVAL_TRACK, ambienceMix, panFor } from '../src/audio.js';
 import { MUSIC, SFX } from '../tools/audio/score.mjs';
 import { existsSync, readdirSync } from 'node:fs';
-import { TRADE_PENALTY, START_CASH as START_CASH_2, TOOL_ORDER, TICK_MS, AUTOSAVE_TICKS, DAYS_PER_QUARTER } from '../src/constants.js';
+import { TRADE_PENALTY, START_CASH as START_CASH_2, TOOL_ORDER, TICK_MS, AUTOSAVE_TICKS, DAYS_PER_QUARTER, APPROVAL_POPULAR, POPULAR_VISITORS, TRANSIT_VISITORS as TRANSIT_VISITORS_2 } from '../src/constants.js';
+import { shopVisitors, noisePenalty, powerOf, approvalOf, prestigeOf, fireRiskOf, costOf, canPlace as canPlace14 } from '../src/sim.js';
+import { IMPACTS, GRID_SUPPLY, PLANT_SUPPLY, POWER_PRICE, APPROVAL_OBJECT, APPROVAL_BLOCK, APPROVAL_PRESS, APPROVAL_FIRE, APPROVAL_BURNT, OBJECTION_COST, SPRINKLER_RISK, BROWNOUT_TAKE, MOOD_TAKE as MOOD_TAKE_14 } from '../src/constants.js';
 import {
   TYPES, START_CASH, START_LOBBY_WIDTH, GRID_WIDTH, SHOP_WALKINS, SHOP_VISITOR_RATIO, STAR_POP,
   WAIT_BUSY, HAPPY_NEUTRAL, LEAVE_TICKS, HOURS_PER_DAY, SAVE_VERSION,
@@ -91,7 +93,7 @@ test('an unreachable unit earns nothing and never fills', () => {
   const r = stepTick(s, always);
   assert.equal(office.occupied, false);
   assert.equal(r.income, 0);
-  assert.equal(s.cash, before);
+  assert.equal(s.cash, before - s.power.bill, 'only the power bill (Sprint 14) is paid');
   assert.equal(s.population, 0);
 });
 
@@ -121,15 +123,15 @@ test('economy tick arithmetic: rent + shop takings - lift upkeep', () => {
   assert.equal(s.population, pop);
   assert.equal(s.visitors, visitors);
   assert.equal(r.income, income);
-  assert.equal(r.upkeep, TYPES.elevator.upkeep);
-  assert.equal(s.cash, before + income - TYPES.elevator.upkeep);
+  assert.equal(r.upkeep, TYPES.elevator.upkeep + s.power.bill, 'lift upkeep and the power bill (Sprint 14)');
+  assert.equal(s.cash, before + income - TYPES.elevator.upkeep - s.power.bill);
   assert.equal(s.tick, 1);
   // With an rng that never fills, nothing changes except upkeep.
   const s2 = newGame();
   must(place(s2, 'elevator', LOBBY_LEFT - 1, 1));
   const b2 = s2.cash;
   stepTick(s2, never);
-  assert.equal(s2.cash, b2 - TYPES.elevator.upkeep);
+  assert.equal(s2.cash, b2 - TYPES.elevator.upkeep - s2.power.bill);
 });
 
 test('placing spends cash and demolishing refunds half', () => {
@@ -455,7 +457,7 @@ test('a flat sale credits its price once', () => {
   const before = s.cash;
   let r = stepTick(s, always);
   assert.equal(r.income, TYPES.flat.price);
-  assert.equal(s.cash, before + TYPES.flat.price);
+  assert.equal(s.cash, before + TYPES.flat.price - s.power.bill);
   assert.equal(flat.sold, true);
   r = stepTick(s, always);
   assert.equal(r.income, 0, 'no hourly rent after the sale');
@@ -1263,16 +1265,16 @@ test('5c: the first quarter below $0 brings a loan, the loan takes a share of po
   assert.ok(r.report, 'quarter ends');
   assert.equal(r.report.borrowed, LOAN_AMOUNT);
   assert.deepEqual(s.loan, { owed: Math.round(LOAN_AMOUNT * LOAN_INTEREST) });
-  assert.equal(s.cash, -500 + LOAN_AMOUNT);
+  assert.equal(s.cash, -500 + LOAN_AMOUNT - s.power.bill, 'the loan, less that hour\'s power bill (Sprint 14)');
   assert.equal(s.over, false);
   // A positive hour repays LOAN_REPAY_SHARE of the net.
   must(place(s, 'stairs', LOBBY_LEFT - 1, 1));
   must(place(s, 'office', LOBBY_LEFT, 2));
   const before = s.cash;
   const h = stepTick(s, always);
-  assert.equal(h.net, TYPES.office.rent);
-  const pay = Math.round(TYPES.office.rent * LOAN_REPAY_SHARE);
-  assert.equal(s.cash, before + TYPES.office.rent - pay);
+  assert.equal(h.net, TYPES.office.rent - s.power.bill, 'rent less the power bill (Sprint 14)');
+  const pay = Math.round(h.net * LOAN_REPAY_SHARE);
+  assert.equal(s.cash, before + h.net - pay);
   assert.equal(s.loan.owed, Math.round(LOAN_AMOUNT * LOAN_INTEREST) - pay);
   assert.equal(s.quarter.loan, pay);
   // The repaid total survives a round trip, and a paid-off loan closes.
@@ -1316,11 +1318,14 @@ test('5c: the landmark is refused below 5 stars and below floor 60; nothing buil
   stepTick(s, always);
   assert.equal(s.rating, 5, `rating ${s.rating}: ${s.population} people, strain ${s.strain.toFixed(2)}, ${[...s.facilities]}`);
   assert.equal(s.wonAt, null);
-  const before = s.cash, visitors = s.visitors;
+  const before = s.cash, visitors = s.visitors, approvalBefore = s.approval;
   const lm = must(place(s, 'landmark', 3, 60)).structure;
   assert.equal(before - s.cash, TYPES.landmark.cost);
   assert.ok(reachable(s).has(lm.id), 'reached by the stairs');
-  assert.equal(s.visitors, visitors + LANDMARK_VISITORS);
+  // Sprint 14: the Sky Garden lifts approval; at APPROVAL_POPULAR or more the tower draws more visitors.
+  const base = shopVisitors(s.population) + TRANSIT_VISITORS_2 + LANDMARK_VISITORS;
+  assert.equal(s.visitors, s.approval >= APPROVAL_POPULAR ? Math.round(base * POPULAR_VISITORS) : base);
+  assert.ok(s.visitors > visitors && s.approval > approvalBefore, 'more visitors, happier neighbours');
   assert.equal(s.wonAt, s.tick, 'crowned');
   assert.match(place(s, 'landmark', 20, 60).reason, /One Sky Garden/);
   assert.match(place(s, 'floor', 5, 66).reason, /Nothing goes above/);
@@ -1524,6 +1529,132 @@ test('life: people get a stable look from the palettes', () => {
   assert.ok(new Set(Array.from({ length: 50 }, (_, i) => lookFor(i).skin)).size >= 3, 'a mix of skin tones');
 });
 
+// ---- Sprint 14: attractions, and every structure's impact ------------------------------------
+// A plot with everything unlocked (place() recomputes the rating, so it is pinned before each call),
+// a lift from floor 1 to `top` beside the lobby, and slabs on floors 2..top to build over.
+function plot14(top = 6) {
+  const s = newGame(); s.cash = 1e7;
+  const P = (t, c, f) => { s.rating = 5; return must(place(s, t, c, f)).structure; };
+  for (let f = 1; f <= top; f++) P('elevator', LOBBY_LEFT - 1, f);
+  for (let f = 2; f <= top; f++) for (let c = LOBBY_LEFT; c < LOBBY_LEFT + 18; c++) P('floor', c, f);
+  return { s, P };
+}
+test('14: noise is heard by level and distance; offices hear half', () => {
+  const { s, P } = plot14();
+  P('themepark', LOBBY_LEFT + 8, 2);                              // level 3, floors 2-3, cols +8..+15
+  const beside = P('flat', LOBBY_LEFT + 6, 2);                    // right beside it: 3
+  const gap = P('flat', LOBBY_LEFT + 5, 3);                       // floor 3, cols +5..+6: one cell of gap: 3 - 1 = 2
+  const above = P('flat', LOBBY_LEFT + 9, 4);                     // one floor above its top: 3 - 1 = 2
+  const office = P('office', LOBBY_LEFT, 4);                      // five cells from the park, but right beside the lift (level 1)
+  const near = P('office', LOBBY_LEFT + 4, 4);                    // one floor up, one cell of gap: 3 - 1 - 1 = 1
+  assert.equal(s.noise.get(beside.id), 3);
+  assert.equal(s.noise.get(gap.id), 2);
+  assert.equal(s.noise.get(above.id), 2);
+  assert.equal(s.noise.get(office.id), 1, 'the lift beside it, not the park');
+  assert.equal(s.noise.get(near.id), 1);
+  assert.equal(noisePenalty(s, beside), 3 * NOISE_PENALTY);
+  assert.equal(noisePenalty(s, near), NOISE_PENALTY * 0.5, 'offices hear half');
+});
+test('14: power: every structure draws, the tower pays for it, and past the supply it browns out', () => {
+  const { s, P } = plot14(10);
+  const p0 = powerOf(s);
+  assert.equal(p0.supply, GRID_SUPPLY);
+  assert.equal(p0.bill, Math.round(p0.demand * POWER_PRICE));
+  const units = [P('themepark', LOBBY_LEFT, 2), P('aquarium', LOBBY_LEFT, 4), P('aquarium', LOBBY_LEFT + 6, 4),
+    P('cinema', LOBBY_LEFT, 5), P('cinema', LOBBY_LEFT + 4, 5), P('aquarium', LOBBY_LEFT, 6), P('aquarium', LOBBY_LEFT + 6, 6),
+    P('themepark', LOBBY_LEFT, 7), P('themepark', LOBBY_LEFT + 8, 7), P('cinema', LOBBY_LEFT, 9), P('cinema', LOBBY_LEFT + 4, 9)];
+  for (const u of units) u.occupied = true;
+  s.rating = 5; stepTick(s, never);
+  assert.ok(s.brownout && s.power.demand > s.power.supply, `demand ${s.power.demand} vs ${s.power.supply}`);
+  const aq = units[1];
+  const dim = takeOf(s, aq);
+  // A plant room in the basement, reached by the lift, adds supply and ends the brownout.
+  s.rating = 5; must(dig(s, 0));
+  P('elevator', LOBBY_LEFT - 1, 0); P('plant', LOBBY_LEFT - 4, 0);
+  s.rating = 5; stepTick(s, never);
+  assert.equal(s.power.supply, GRID_SUPPLY + PLANT_SUPPLY);
+  assert.equal(s.brownout, false);
+  assert.ok(takeOf(s, aq) > dim, 'takings recover');
+  assert.equal(s.quarter.power > 0, true, 'the bill is counted in the quarter');
+});
+test('14: approval: structures move it, objections raise prices, and attractions need a permit', () => {
+  const { s, P } = plot14();
+  const a0 = approvalOf(s);
+  P('themepark', LOBBY_LEFT, 2);
+  assert.equal(approvalOf(s), a0 + IMPACTS.themepark.approval);
+  s.rating = 5; must(dig(s, 0)); P('stairs', RIGHT, 0); P('transit', RIGHT + 1, 0);
+  assert.equal(approvalOf(s), a0 + IMPACTS.themepark.approval + IMPACTS.stairs.approval + IMPACTS.transit.approval);
+  // Unhappy neighbours: below APPROVAL_OBJECT every build costs more; below APPROVAL_BLOCK no attraction.
+  s.approval = APPROVAL_OBJECT - 1;
+  assert.equal(costOf(s, 'office'), Math.round(TYPES.office.cost * OBJECTION_COST));
+  s.approval = APPROVAL_BLOCK - 1; s.rating = 5;
+  assert.match(canPlace14(s, 'arcade', LOBBY_LEFT + 8, 4).reason, /neighbours object/);
+  assert.equal(canPlace14(s, 'office', LOBBY_LEFT + 8, 4).ok, true, 'other builds still go ahead');
+  // Fires and burnt shells cost approval.
+  const t = officeTower(1); const o = t.structures.find(x => x.type === 'office');
+  const b0 = approvalOf(t); o.fire = 1;
+  assert.equal(approvalOf(t), b0 + APPROVAL_FIRE);
+  o.fire = 0; o.burnt = true;
+  assert.equal(approvalOf(t), b0 + APPROVAL_BURNT);
+});
+test('14: fires pick risky units more often, and sprinklers halve the risk', () => {
+  const { s, P } = plot14();
+  const food = P('food', LOBBY_LEFT, 2), office = P('office', LOBBY_LEFT, 3);
+  assert.equal(fireRiskOf(s, food, []), IMPACTS.food.fire);
+  assert.equal(fireRiskOf(s, office, []), IMPACTS.office.fire);
+  assert.equal(fireRiskOf(s, food, [{ floor: 2 }]), IMPACTS.food.fire * SPRINKLER_RISK);
+  // Weighted pick: one of eleven let offices turned into a food court burns about three times its share.
+  const t = officeTower(1);
+  stepTick(t, always);                                             // everyone moves in, 2 stars: fires possible
+  const lets = t.structures.filter(x => TYPES[x.type].kind === 'unit');
+  lets[0].type = 'food';
+  let foodFires = 0;
+  const N = 300;
+  for (let i = 0; i < N; i++) {
+    for (const x of lets) { x.fire = 0; x.burnt = false; x.occupied = true; x.happy = 80; }
+    let k = 0;
+    const r = stepTick(t, () => (k++ === 0 ? 0 : (i + 0.5) / N));     // the fire roll always hits; the pick sweeps 0..1
+    if (r.fire === lets[0]) foodFires++;
+  }
+  const share = IMPACTS.food.fire / (IMPACTS.food.fire + (lets.length - 1) * IMPACTS.office.fire);
+  assert.ok(Math.abs(foodFires / N - share) < 0.02, `food court burned ${foodFires} of ${N}, expected ${(share * N).toFixed(0)}`);
+});
+test('14: prestige impresses the VIP, and bad press loses the review', () => {
+  const { s, P } = plot14(12);
+  const room = P('hotel', LOBBY_LEFT, 2);
+  const aq = P('aquarium', LOBBY_LEFT, 3);
+  aq.occupied = true;
+  s.rating = 5; stepTick(s, never);
+  assert.equal(prestigeOf(s), IMPACTS.aquarium.prestige + IMPACTS.hotel.prestige * 0);   // a vacant room shows nothing
+  const vipTick = (VIP_DAY - 1) * HOURS_PER_DAY + VIP_HOUR;
+  room.happy = HAPPY_GOOD - 5; room.dirty = false; s.tick = vipTick;
+  assert.equal(stepTick(s, never).vip, 'good', 'a room 5 short of Good passes on the aquarium\'s prestige');
+  // Nine burnt-out offices: the neighbours are furious and the press is bad.
+  for (let f = 4; f <= 12; f++) P('office', LOBBY_LEFT, f).burnt = true;
+  room.happy = 100; room.dirty = false; s.tick = QUARTER_TICKS + vipTick;
+  assert.ok(approvalOf(s) < APPROVAL_PRESS, `approval ${approvalOf(s)}`);
+  assert.equal(stepTick(s, never).vip, 'poor', 'bad press: a poor review whatever the room');
+});
+test('14: attractions bring visitors and earn; cinemas sell seats at show times', () => {
+  const { s, P } = plot14();
+  const arcade = P('arcade', LOBBY_LEFT, 2), cinema = P('cinema', LOBBY_LEFT, 3);
+  s.rating = 5; stepTick(s, never);
+  const before = s.visitors;
+  arcade.occupied = true; cinema.occupied = true;
+  s.rating = 5; stepTick(s, never);
+  assert.equal(s.visitors, before + TYPES.arcade.draw + TYPES.cinema.draw);
+  assert.equal(takeOf(s, arcade), Math.round(TYPES.arcade.perVisitor * s.visitors * MOOD_TAKE_14[happyBand(arcade.happy)] * (s.brownout ? BROWNOUT_TAKE : 1)));
+  // A show at 20:00 on a weekday fills seats; at 02:00 nobody is watching.
+  s.tick = 20; stepTick(s, never);
+  assert.ok((s.crowds[cinema.id] || 0) > 0 && s.crowds[cinema.id] <= TYPES.cinema.seats, `audience ${s.crowds[cinema.id]}`);
+  assert.ok(takeOf(s, cinema) > 0);
+  s.tick = 2; stepTick(s, never);
+  assert.equal(s.crowds[cinema.id] || 0, 0);
+  // They unlock with the stars.
+  const t = newGame(); t.cash = 1e6;
+  assert.match(place(t, 'themepark', LOBBY_LEFT, 2).reason, /Unlocks at 4 stars/);
+});
+
 // Sprint 7: trade, cut-off units, goals, and the starter guide.
 test('trade: a shop loses 20% when most nearby let people are poor, and not otherwise', () => {
   const s = newGame();
@@ -1601,7 +1732,7 @@ test('7: connectsHere warns before a dead-end build and leaves the state alone',
 let failed = 0;
 for (const { name, fn } of tests) {
   try { fn(); console.log(`ok   - ${name}`); }
-  catch (e) { failed++; console.log(`FAIL - ${name}\n       ${e.message.split('\n')[0]}`); }
+  catch (e) { failed++; console.log(`FAIL - ${name}\n       ${process.env.VERBOSE ? e.message : e.message.split('\n')[0]}`); }
 }
 console.log(`\n${tests.length - failed}/${tests.length} passed`);
 process.exit(failed ? 1 : 0);

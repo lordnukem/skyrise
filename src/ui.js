@@ -12,12 +12,12 @@ import { iconSvg } from './notify.js';
 // Toolbar icons (Sprint 9): Kenney's CC0 Generic Items for rooms and services, and flat SVGs
 // drawn in the same style for the structural tools (tools/art/build.py, assets/ui/LICENSE.md).
 // Each is decorative, so the button's text label carries the meaning.
-const DRAWN_ICONS = new Set(['lobby', 'floor', 'stairs', 'elevator', 'car', 'express', 'servicelift', 'escalator', 'landmark', 'inspect']);
+const DRAWN_ICONS = new Set(['lobby', 'floor', 'stairs', 'elevator', 'car', 'express', 'servicelift', 'escalator', 'landmark', 'inspect', 'aquarium', 'themepark']);
 export const toolIcon = (id) => `assets/ui/tools/${id}.${DRAWN_ICONS.has(id) ? 'svg' : 'png'}`;
 // Stand-in text for a glyph whose file is missing (decorative too: aria-hidden).
 // Sprint 7: soft hyphens where a one-word toolbar name is too wide for a phone button.
 // The label breaks there onto a second line ("House-" / "keeping"); aria-labels keep the plain name.
-const TOOL_BREAK = { escalator: 'Esca­lator', housekeeping: 'House­keeping', demolish: 'Demo­lish' };
+const TOOL_BREAK = { escalator: 'Esca­lator', housekeeping: 'House­keeping', demolish: 'Demo­lish', aquarium: 'Aqua­rium' };
 
 const GLYPH_TEXT = {
   food: 'FC', escalator: 'ESC', floor: 'FL', dig: 'DIG', hotel: 'HTL', housekeeping: 'HK', hall: 'HAL',
@@ -422,7 +422,8 @@ export function createUI({ onTool, onMenu, onSpeed, onStars, onGuideClose, onDra
     verdictEl.querySelector('small').textContent = v.line;
     // Rows: income with bars, then upkeep, the net, people and stars.
     const income = [['Office rent', r.income.office], ['Shop takings', r.income.shop], ['Flat sales', r.income.flat],
-      ['Food court takings', r.income.food || 0], ['Hotel rooms', r.income.hotel || 0], ['Event hall', r.income.hall || 0]];
+      ['Food court takings', r.income.food || 0], ['Hotel rooms', r.income.hotel || 0], ['Event hall', r.income.hall || 0],
+      ['Attractions', (r.income.arcade || 0) + (r.income.cinema || 0) + (r.income.aquarium || 0) + (r.income.themepark || 0)]];   // Sprint 14
     const top = Math.max(1, r.upkeep, ...income.map(([, n]) => n));
     reportRows.replaceChildren();
     const counters = [];
@@ -435,7 +436,8 @@ export function createUI({ onTool, onMenu, onSpeed, onStars, onGuideClose, onDra
       return dd;
     };
     for (const [label, n] of income) row(label, n, n ? 'income' : 'zero', n);
-    row('Upkeep', r.upkeep, 'upkeep', r.upkeep);
+    row('Upkeep', r.upkeep - (r.power || 0), 'upkeep', r.upkeep - (r.power || 0));
+    if (r.power) row('Power bill', r.power, 'upkeep', r.power);                                   // Sprint 14: part of the upkeep
     const netDd = row('Net', r.net, `total net ${r.net >= 0 ? 'good' : 'poor'}`);
     netDd.previousSibling.classList.add('total');
     row('Moved out', String(r.left), r.left ? 'fair' : '');

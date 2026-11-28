@@ -87,6 +87,7 @@ export const STAR_REQUIRES = { 3: ['security'], 4: ['clinic', 'plant'], 5: ['tra
 export const STAR_VIP = 4;                  // this star and above also need a good VIP review (a cap, not a STAR_REQUIRES entry)
 export const UNLOCK_AT = { // type -> stars needed to build it
   security: 2, express: 3, hotel: 2, housekeeping: 2, servicelift: 2, hall: 3, clinic: 3, plant: 3, transit: 4, landmark: 5,
+  arcade: 2, cinema: 3, aquarium: 4, themepark: 4,              // Sprint 14: attractions
 };
 
 // Fires (Sprint 5c, G-26). One roll per tick, drawn last, once security is unlocked.
@@ -159,8 +160,7 @@ export const STRESS_HIGH = 0.75;
 export const FOOD_RANGE = 5;                // floors above and below a food court that come to eat
 export const FOOD_PER_DINER = 3;            // takings per diner
 export const MEALS = { 12: 0.35, 13: 0.2, 18: 0.2, 19: 0.25 }; // hour -> share of nearby people who eat
-export const NOISE_PENALTY = 12;            // happiness points a flat loses beside a noisy neighbour
-export const NOISY_TYPES = ['shop', 'food', 'elevator', 'express', 'escalator', 'servicelift', 'hall'];
+export const NOISE_PENALTY = 12;            // happiness points per level of noise heard (Sprint 14: see IMPACTS)
 export const ESCALATOR_WALK = 0.25;         // walking cost of a floor climbed by escalator (stairs = 1)
 
 // Hotel rooms (one tick = one hour; hour windows are inclusive) and housekeeping.
@@ -211,12 +211,79 @@ export const TYPES = {
   clinic:   { label: 'Clinic',   w: 2, h: 1, cost: 3200, kind: 'service', upkeep: 8, range: CLINIC_RANGE },
   plant:    { label: 'Plant room', w: 3, h: 1, cost: 2800, kind: 'service', upkeep: 6, range: PLANT_RANGE, under: 'yes' },
   landmark: { label: 'Sky Garden', w: 12, h: 6, cost: LANDMARK_COST, kind: 'service', upkeep: 30 }, // one per tower, floor LANDMARK_MIN_FLOOR up
+  // Sprint 14: attractions. Let units like shops (an operator leases them); each brings `draw`
+  // visitors to the tower while let and reachable, and earns per visitor, or per guest at its shows.
+  arcade:    { label: 'Arcade',     w: 2, h: 1, cost: 3500,  kind: 'unit', rent: 0, people: 0, perVisitor: 3, draw: 4, under: 'yes' },
+  cinema:    { label: 'Cinema',     w: 4, h: 1, cost: 9000,  kind: 'unit', rent: 0, people: 0, perGuest: 8, seats: 80, draw: 8, under: 'yes' },
+  aquarium:  { label: 'Aquarium',   w: 6, h: 1, cost: 18000, kind: 'unit', rent: 0, people: 0, perVisitor: 6, draw: 20, under: 'yes' },
+  themepark: { label: 'Theme park', w: 8, h: 2, cost: 45000, kind: 'unit', rent: 0, people: 0, perVisitor: 10, draw: 40 },
 };
+export const ATTRACTIONS = ['arcade', 'cinema', 'aquarium', 'themepark'];
+export const CINEMA_SHOWS = { weekday: [14, 17, 20, 22], weekend: [11, 14, 17, 20, 22] }; // hours a film starts
+export const CINEMA_VISITOR_SHARE = 0.5;    // share of visitors at a show, split over the cinemas
+export const CINEMA_POP_SHARE = 0.06;       // and of the tower's own people
+
+// Sprint 14: every structure's impact, beyond its price and upkeep.
+//   noise     0-3: heard by flats and hotel rooms (fully) and offices (half). Level L is heard at L
+//             right beside it, one less per cell of gap along the floor, and one less per floor up
+//             or down (so level 1 is only heard right beside it, level 3 two floors away).
+//   power     units it draws while built (a vacant unit draws VACANT_POWER of it). The tower pays
+//             POWER_PRICE per unit per hour; past the supply it browns out.
+//   fire      weight when a fire picks a let unit, and the tower's fire chance scales with the mean.
+//   approval  points it adds to (or takes from) the neighbours' approval of the tower.
+//   prestige  points it shows the VIP (let units only while let).
+export const IMPACTS = {
+  lobby:        { noise: 0, power: 1,  fire: 0,   approval: 0,  prestige: 0 },
+  floor:        { noise: 0, power: 0,  fire: 0,   approval: 0,  prestige: 0 },
+  stairs:       { noise: 0, power: 0,  fire: 0,   approval: 0,  prestige: 0 },
+  elevator:     { noise: 1, power: 2,  fire: 0,   approval: 0,  prestige: 0 },
+  express:      { noise: 1, power: 3,  fire: 0,   approval: 0,  prestige: 1 },
+  servicelift:  { noise: 1, power: 2,  fire: 0,   approval: 0,  prestige: 0 },
+  escalator:    { noise: 1, power: 2,  fire: 0,   approval: 0,  prestige: 0 },
+  office:       { noise: 0, power: 2,  fire: 1,   approval: 0,  prestige: 0 },
+  shop:         { noise: 1, power: 2,  fire: 1,   approval: 0,  prestige: 0 },
+  flat:         { noise: 0, power: 1,  fire: 1,   approval: 0,  prestige: 0 },
+  food:         { noise: 1, power: 4,  fire: 3,   approval: 0,  prestige: 0 },
+  hotel:        { noise: 0, power: 2,  fire: 1.5, approval: 0,  prestige: 1 },
+  hall:         { noise: 1, power: 6,  fire: 2,   approval: -1, prestige: 2 },
+  security:     { noise: 0, power: 1,  fire: 0,   approval: 1,  prestige: 0 },
+  housekeeping: { noise: 0, power: 3,  fire: 0.5, approval: 0,  prestige: 0 },
+  parking:      { noise: 1, power: 1,  fire: 1,   approval: -1, prestige: 0 },
+  transit:      { noise: 2, power: 5,  fire: 0,   approval: 6,  prestige: 1 },
+  clinic:       { noise: 0, power: 3,  fire: 0,   approval: 3,  prestige: 0 },
+  plant:        { noise: 1, power: 0,  fire: 0.5, approval: -1, prestige: 0 },
+  landmark:     { noise: 0, power: 6,  fire: 0,   approval: 15, prestige: 10 },
+  arcade:       { noise: 2, power: 6,  fire: 2,   approval: -2, prestige: -2 },
+  cinema:       { noise: 2, power: 10, fire: 2,   approval: -1, prestige: 4 },
+  aquarium:     { noise: 0, power: 14, fire: 1,   approval: 4,  prestige: 6 },
+  themepark:    { noise: 3, power: 30, fire: 4,   approval: -8, prestige: 4 },
+};
+export const NOISE_SENSITIVE = { flat: 1, hotel: 1, office: 0.5 };
+export const POWER_PRICE = 0.5;             // $ per power unit per hour, paid with the upkeep
+export const VACANT_POWER = 0.25;           // share of its power a vacant unit still draws
+export const GRID_SUPPLY = 200;             // power the street connection supplies: enough for a tower until plant rooms unlock (3 stars)
+export const PLANT_SUPPLY = 150;            // extra supply from each reachable plant room
+export const BROWNOUT_TAKE = 0.8;           // takings while demand is over supply
+export const BROWNOUT_MOOD = 10;            // happiness every unit loses while browned out
+export const APPROVAL_BASE = 60;            // the neighbours' approval before the tower's impacts
+export const APPROVAL_FIRE = -10;           // per unit burning
+export const APPROVAL_BURNT = -5;           // per burnt shell left unrepaired
+export const APPROVAL_POOR = -1;            // per poor unit (unhappy tenants complain), at most APPROVAL_POOR_MAX
+export const APPROVAL_POOR_MAX = -20;
+export const APPROVAL_OBJECT = 40;          // below: objections, every new build costs OBJECTION_COST x
+export const OBJECTION_COST = 1.25;
+export const APPROVAL_BLOCK = 25;           // below: no new attractions
+export const APPROVAL_PRESS = 30;           // below: the VIP reads the bad press and reviews poorly
+export const APPROVAL_POPULAR = 75;         // at or above: POPULAR_VISITORS x visitors
+export const POPULAR_VISITORS = 1.1;
+export const SPRINKLER_RISK = 0.5;          // fire risk of a unit within PLANT_RANGE of a reachable plant room
+export const PRESTIGE_CAP = 15;             // prestige counts at most this much either way
 
 // `car` and `dig` are tools, not types: one adds a car to the lift shaft it is tapped
 // on, the other excavates the basement level it is tapped on.
 export const TOOL_ORDER = ['lobby', 'floor', 'dig', 'stairs', 'escalator', 'elevator', 'car', 'express', 'servicelift',
-  'office', 'shop', 'food', 'flat', 'hotel', 'hall', 'security', 'housekeeping', 'parking', 'clinic', 'plant', 'transit', 'landmark'];
+  'office', 'shop', 'food', 'flat', 'hotel', 'hall', 'arcade', 'cinema', 'aquarium', 'themepark',
+  'security', 'housekeeping', 'parking', 'clinic', 'plant', 'transit', 'landmark'];
 
 // Weather (Sprint 5b, G-40): visual only, never read by the sim. Blocks run from
 // WEATHER_BLOCK_START, so the 04:00-10:00 block is the only one that can be foggy.

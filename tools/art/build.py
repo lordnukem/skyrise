@@ -47,6 +47,8 @@ ITEMS = {
     'hall': 83,           # microphone
     'dig': 21,            # pickaxe
     'demolish': 23,       # mallet
+    'arcade': 80,         # joystick (Sprint 14)
+    'cinema': 46,         # film camera (Sprint 14)
 }
 
 # One-colour glyphs: (pack, path inside the pack).
@@ -132,6 +134,22 @@ DRAWN = {
         f'<circle cx="32" cy="24" r="16" fill="{GREEN}"/><path d="M32 8a16 16 0 0 1 0 32z" fill="{GREEN_D}" opacity="0.55"/>'
         f'<circle cx="16" cy="42" r="7" fill="{GREEN}"/><circle cx="48" cy="42" r="7" fill="{GREEN_D}"/>'
         f'<path d="M32 4l2.4 5 5.4.6-4 3.7 1.1 5.3-4.9-2.7-4.9 2.7 1.1-5.3-4-3.7 5.4-.6z" fill="{YELLOW}"/>'),
+    # Sprint 14: an aquarium tank with fish and bubbles, and a theme park's Ferris wheel.
+    'aquarium': svg(
+        f'<rect x="6" y="14" width="52" height="40" rx="4" fill="{STEEL_D}"/><rect x="9" y="17" width="46" height="34" rx="2" fill="#4fb3e8"/>'
+        f'<rect x="9" y="40" width="46" height="11" fill="#2f8fc8"/><path d="M9 46c6-3 10 3 16 0s10-3 16 0 10 3 14 0v5H9z" fill="#e0c08a"/>'
+        f'<path d="M14 50c0-6 2-10 3-14M19 50c1-5 0-9 2-12" stroke="{GREEN}" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
+        f'<path d="M30 28c4-4 10-4 13 0-3 4-9 4-13 0z" fill="{ORANGE}"/><path d="M43 28l5-4v8z" fill="{ORANGE}"/><circle cx="33" cy="27" r="1.2" fill="#fff"/>'
+        f'<path d="M20 34c3-3 7-3 9 0-2 3-6 3-9 0z" fill="{YELLOW}"/><path d="M29 34l3-3v6z" fill="{YELLOW}"/>'
+        f'<circle cx="47" cy="38" r="2" fill="#fff" opacity=".8"/><circle cx="49" cy="32" r="1.4" fill="#fff" opacity=".8"/><circle cx="46" cy="22" r="1.1" fill="#fff" opacity=".8"/>'
+        f'<rect x="6" y="10" width="52" height="5" rx="2" fill="{INK}"/>'),
+    'themepark': svg(
+        f'<path d="M32 30L18 58h4l10-22 10 22h4z" fill="{STEEL_D}"/>'
+        f'<circle cx="32" cy="28" r="20" fill="none" stroke="{STEEL}" stroke-width="2.6"/>'
+        + ''.join(f'<path d="M32 28l{20 * __import__("math").cos(a * 0.7854):.1f} {20 * __import__("math").sin(a * 0.7854):.1f}" stroke="{STEEL}" stroke-width="1.4"/>' for a in range(8))
+        + ''.join(f'<rect x="{32 + 20 * __import__("math").cos(a * 0.7854) - 3.5:.1f}" y="{28 + 20 * __import__("math").sin(a * 0.7854) - 1:.1f}" width="7" height="6" rx="1.5" fill="{c}"/>'
+                  for a, c in zip(range(8), [ORANGE, YELLOW, BLUE, GREEN, ORANGE, YELLOW, BLUE, GREEN]))
+        + f'<circle cx="32" cy="28" r="3.2" fill="{INK}"/><rect x="10" y="57" width="44" height="3" rx="1" fill="{INK}"/>'),
     'inspect': svg(
         f'<path d="M37 41l6-6 15 15a4 4 0 0 1-6 6z" fill="{BROWN}"/><path d="M40 38l3-3 15 15a4 4 0 0 1-3 3z" fill="{BROWN_D}"/>'
         f'<circle cx="26" cy="26" r="18" fill="{STEEL_D}"/><circle cx="26" cy="26" r="13" fill="#9fd0f2"/>'

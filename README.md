@@ -30,7 +30,7 @@ Any static server works (`php -S localhost:8123`, `ruby -run -e httpd . -p 8123`
 Node 18 or newer. No install needed.
 
 ```sh
-node tests/run.js                 # 80 node tests: the simulation, saves, mood, trade, goals, sound, art, life
+node tests/run.js                 # 86 node tests: the simulation, saves, mood, trade, goals, sound, art, life
 ```
 
 Browser checks at a 360x740 phone size. They need Playwright and a Chromium;
@@ -47,6 +47,7 @@ node tests/e2e/sprint8.mjs        # the sound engine: unlock, decode, playlists,
 node tests/e2e/sprint10.mjs       # life: sun, clouds, street, lightning and thunder, reduced motion (16 checks)
 node tests/e2e/sprint12.mjs       # detailed rooms, basement and lifts by day and night, reduced motion, 60 fps (8 checks)
 node tests/e2e/sprint13.mjs       # event cards (fire, VIP, queue) and the animated quarter report (14 checks)
+node tests/e2e/sprint14.mjs       # attractions and impacts: icons, hints, tower sheet, noise, brownout (10 checks)
 ```
 
 Each prints `ok` or `FAIL` per check and exits 1 on any failure. The
@@ -89,6 +90,11 @@ or the cues and ambience grow past 1 MB.
   mood, so add cars or lifts when the status line warns about them.
 - Shops and food courts earn less when most of the people within five
   floors are poor.
+- Attractions (arcade, cinema, aquarium, theme park) bring visitors to the whole tower.
+- Every structure has impacts beyond its price: noise that upsets flats, hotel rooms and offices
+  nearby; power the tower pays for (plant rooms add supply; past it the tower browns out); fire
+  risk; the neighbours' approval (low approval makes building dearer and stops new attractions);
+  and prestige for the VIP. Tool hints, the inspect card and the tower sheet show them.
 - Drag to pan, pinch (or wheel) to zoom, hold a finger on a room to demolish
   it for a half refund. Inspect shows a room's status.
 - The menu (≡) has save, pause, theme, sound on/off, the Tower sheet, Tower

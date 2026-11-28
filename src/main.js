@@ -4,11 +4,13 @@ import {
   TICK_MS, AUTOSAVE_TICKS, TYPES, DEMAND, WAIT_BUSY, SPEEDS, UNLOCK_AT, LIFT_CAR_COST, RENT_LEVELS, WALK_STEPS, FOOD_RANGE, ESCALATOR_WALK,
   DIG_COST, BASEMENT_LEVELS, HOTEL_CHECKIN, HOTEL_CHECKOUT, TRANSIT_VISITORS, CONFIRM_ARM_MS, SLOT_COUNT, GUIDE_OFFICES,
   FESTIVAL_REFRESH_MS, LANDMARK_MIN_FLOOR, LANDMARK_VISITORS, FIRE_BURN_TICKS, LOAN_AMOUNT, CELL_W, CELL_H,
+  IMPACTS, NOISE_PENALTY, NOISE_SENSITIVE, ATTRACTIONS, APPROVAL_OBJECT, APPROVAL_BLOCK, APPROVAL_POPULAR, APPROVAL_PRESS, PLANT_SUPPLY, OBJECTION_COST,
 } from './constants.js';
 import {
   newGame, place, demolish, structureAt, reachable, happyBand, addCar, cycleRent, takeOf, priceOf, shaftsOf, isUnlocked,
   stepHour, stepWalkers, walkerStepsDone, toggleStop, dig, floorName, nightlyOf, LOWEST_FLOOR,
   previewDemolish, renameUnit, starNeeds, guideGoals, startFire, repair, repairCost, hourOf, moodCounts, cutOffCount, towerGoals, connectsHere,
+  costOf, noisePenalty, fireRiskOf,
 } from './sim.js';
 import { createAudio, trackFor } from './audio.js';
 import { nameOf, tenantOf } from './tenants.js';
@@ -195,7 +197,7 @@ function describeTool(id) {
     : `Dig: tap ${floorName(-state.dug)} below the ground, $${DIG_COST.toLocaleString()} a level. Each level needs the one above it.`);
   if (id === 'demolish') return ui.status('Demolish: tap a structure to see its refund, then confirm. Half the cost back; a sold flat gives none.');
   if (!t) return ui.status('Inspect: tap any room to see how it is doing.');
-  if (!isUnlocked(state, id)) return ui.status(`${t.label}: unlocks at ${UNLOCK_AT[id]} stars.`);
+  if (!isUnlocked(state, id)) return ui.status(`${t.label}: unlocks at ${UNLOCK_AT[id]} stars.${impactText(id)}`);
   const extra = t.kind === 'unit' ? (t.price ? `, sells for $${t.price.toLocaleString()}` : t.rent ? `, $${t.rent}/hour when let`
     : t.nightly ? `, $${t.nightly} a night` : t.perGuest ? ', earns per guest' : t.perDiner ? ', earns per diner' : ', earns per visitor')
     : t.upkeep ? `, $${t.upkeep}/hour upkeep` : '';
@@ -211,8 +213,29 @@ function describeTool(id) {
     : id === 'transit' ? ` Basement only. Brings ${TRANSIT_VISITORS} visitors; needed for 5 stars.`
     : id === 'clinic' || id === 'plant' ? ` Lifts happiness within ${t.range} floors; needed for 4 stars.`
     : id === 'landmark' ? ` One per tower, on floor ${LANDMARK_MIN_FLOOR} or higher with support under all ${t.w} columns; brings ${LANDMARK_VISITORS} visitors and crowns a five-star tower.`
+    : id === 'cinema' ? ` Brings ${t.draw} visitors; films at 14, 17, 20 and 22h (and 11h at weekends), ${t.seats} seats.`
+    : t.draw ? ` Brings ${t.draw} visitors to the tower while let.`
     : t.span ? ` Climbs up to ${t.span} floors. Inspect a stop to close it.` : '';
-  ui.status(`${t.label}: ${t.w}x${t.h}, $${t.cost.toLocaleString()}${extra}.${note}`);
+  const cost = costOf(state, id);
+  const objected = cost > t.cost ? ` (+${Math.round((OBJECTION_COST - 1) * 100)}%: the neighbours object)` : '';
+  ui.status(`${t.label}: ${t.w}x${t.h}, $${cost.toLocaleString()}${objected}${extra}.${note}${impactText(id)}`);
+}
+
+// Sprint 14: a type's impacts in words, for the tool hint and the inspect card.
+const NOISE_WORD = ['quiet', 'a little noisy', 'noisy', 'very loud'];
+function impactText(type) {
+  const i = IMPACTS[type];
+  if (!i || (!i.noise && !i.power && !i.approval && !i.prestige)) return '';
+  const parts = [NOISE_WORD[i.noise]];
+  if (i.power) parts.push(`power ${i.power}`);
+  if (i.fire >= 2) parts.push(i.fire >= 3 ? 'high fire risk' : 'raised fire risk');
+  if (i.approval) parts.push(`neighbours ${i.approval > 0 ? '+' : ''}${i.approval}`);
+  if (i.prestige) parts.push(`prestige ${i.prestige > 0 ? '+' : ''}${i.prestige}`);
+  return ` Impact: ${parts.join(', ')}.`;
+}
+function approvalWord(a) {
+  return a >= APPROVAL_POPULAR ? 'popular: +10% visitors' : a < APPROVAL_BLOCK ? 'furious: no new attractions, builds cost more'
+    : a < APPROVAL_OBJECT ? 'objecting: builds cost more' : a < APPROVAL_PRESS + 10 ? 'uneasy' : 'content';
 }
 
 function describe(st) {
@@ -246,7 +269,7 @@ function showCard(st) {
   const cleaner = state.cleaners.get(st.id);
   const why = sv.walk > 0 ? `${walk} floor${walk === 1 ? '' : 's'} by stairs`
     : sv.peak >= WAIT_BUSY ? `Lift busy at ${String(peak).padStart(2, '0')}:00`
-    : state.noisy.has(st.id) ? 'Noisy neighbours'
+    : state.noisy.has(st.id) ? `Noise (level ${state.noise.get(st.id)})`
     : cleaner?.guestLift ? 'Staff use the guest lift'
     : 'Lift keeps up';
   const money = t.price ? ['Sale', st.sold ? `sold $${priceOf(st).toLocaleString()}` : `asking $${priceOf(st).toLocaleString()}`]
@@ -265,6 +288,12 @@ function showCard(st) {
   } else {
     rows.push(['People', st.occupied ? String(t.people) : '0']);
   }
+  // Sprint 14: what this unit hears, draws and brings.
+  const heard = noisePenalty(state, st);
+  if (heard) rows.push(['Noise', `-${Math.round(heard)} happiness (level ${state.noise.get(st.id)})`, 'fair']);
+  if (t.draw) rows.push(['Brings', st.occupied ? `${t.draw} visitors` : 'nobody while vacant']);
+  const imp = IMPACTS[st.type];
+  if (imp) rows.push(['Impact', `${NOISE_WORD[imp.noise]}, power ${imp.power}${imp.fire >= 2 ? ', fire risk ' + (imp.fire >= 3 ? 'high' : 'raised') : ''}`, 'wide']);
   const perks = state.perks.get(st.id);
   if (perks) rows.push(['Extras', perks.map(p => (p === 'parking' ? 'parking space' : p === 'plant' ? 'plant room' : p)).join(', '), 'wide']);
   // G-26: a burning unit says so; a burnt shell offers Repair instead of the usual actions.
@@ -354,6 +383,15 @@ function openTowerSheet() {
     rows.push([t.label, `${let_} of ${all.length} ${t.nightly ? 'full' : 'let'}${people ? ` · ${people} ppl` : ''}${all.some(x => !reach.has(x.id)) ? ' · some cut off' : ''}`]);
   }
   rows.push(['Visitors', String(state.visitors)]);
+  // Sprint 14: the tower's impacts.
+  const pw = state.power;
+  rows.push(['Power', `${pw.demand} of ${pw.supply}${state.brownout ? ' · brownout' : ''} · $${pw.bill}/h`, state.brownout ? 'poor' : '']);
+  rows.push(['Neighbours', `${state.approval}/100 · ${approvalWord(state.approval)}`, state.approval < APPROVAL_OBJECT ? 'poor' : state.approval >= APPROVAL_POPULAR ? 'good' : '']);
+  rows.push(['VIP prestige', `${state.prestige > 0 ? '+' : ''}${state.prestige}`]);
+  const lets = state.structures.filter(x => TYPES[x.type].kind === 'unit' && x.occupied);
+  const plants = state.structures.filter(x => x.type === 'plant' && reach.has(x.id));
+  const risk = lets.length ? lets.reduce((n, x) => n + fireRiskOf(state, x, plants), 0) / lets.length : 0;
+  rows.push(['Fire risk', risk >= 1.6 ? 'high' : risk >= 1.1 ? 'raised' : risk > 0 ? 'normal' : 'none', risk >= 1.6 ? 'poor' : '']);
   const { next, needs } = starNeeds(state);
   ui.showTower(`Your tower ${'★'.repeat(state.rating)}${'☆'.repeat(5 - state.rating)}`, rows,
     next ? `For ${next} stars` : 'Five stars: every need is met', needs);
@@ -511,13 +549,14 @@ attachInput(canvas, {
       else ui.status(`${TYPES[view.tool].label} on ${floorName(floor)}: tap again to build for $${d.draft.cost.toLocaleString()}.`);
       return;
     }
+    const paid = costOf(state, view.tool);                             // Sprint 14: objections can raise it
     const res = place(state, view.tool, col, floor);
     if (res.ok) {
       const t = TYPES[view.tool];
       renderer.onPlaced(state, res.structure);
       audio.play(t.span ? 'lift' : 'build');
       const cut = (t.kind === 'unit' || t.kind === 'transport') && !t.staff && !reachable(state).has(res.structure.id);
-      ui.status(`Built ${t.label} on ${floorName(floor)} for $${t.cost.toLocaleString()}.${cut ? ' It has no path to the lobby yet.' : ''}`);
+      ui.status(`Built ${t.label} on ${floorName(floor)} for $${paid.toLocaleString()}.${cut ? ' It has no path to the lobby yet.' : ''}`);
     } else {
       audio.play('error');
       ui.status(res.reason + '.');
@@ -584,6 +623,9 @@ let burning = new Set(state.structures.filter(x => x.fire).map(x => x.id));
 const crowdsSeen = new Map();
 let lastMoveInCard = -1e9;
 let starsShown = state.rating;
+// A tower that loads in a brownout, or with the neighbours objecting, hears about it on its first hour.
+let brownoutSeen = false;
+let approvalBand = 2;
 function towerEvents(n) {
   if (!n) return;
   // Stars up or down.
@@ -610,6 +652,20 @@ function towerEvents(n) {
     else cards.show({ kind: 'good', key: `out:${id}`, title: 'Fire out', body: `Security put out the fire on ${floorName(st.floor)}.` });
   }
   burning = now;
+  // Sprint 14: a brownout, and the neighbours' mood crossing a line.
+  if (state.brownout !== brownoutSeen) {
+    if (state.brownout) cards.show({ kind: 'warn', key: 'power', title: 'Brownout', sticky: true,
+      body: `The tower draws ${state.power.demand} of ${state.power.supply} power: takings and moods drop. A plant room adds ${PLANT_SUPPLY}.` });
+    else { cards.dismiss('power'); cards.show({ kind: 'good', key: 'power-ok', title: 'Power restored', body: `${state.power.demand} of ${state.power.supply} power.` }); }
+    brownoutSeen = state.brownout;
+  }
+  const band = state.approval >= APPROVAL_POPULAR ? 3 : state.approval < APPROVAL_BLOCK ? 0 : state.approval < APPROVAL_OBJECT ? 1 : 2;
+  if (band !== approvalBand) {
+    if (band === 3) cards.show({ kind: 'good', key: 'approval', title: 'The neighbours love it', body: `Approval ${state.approval}: 10% more visitors.` });
+    else if (band === 1 && approvalBand > 1) cards.show({ kind: 'warn', key: 'approval', title: 'The neighbours object', body: `Approval ${state.approval}: every build costs 25% more. Noise, fires and the theme park upset them; transit, clinics and gardens win them back.` });
+    else if (band === 0) cards.show({ kind: 'warn', key: 'approval', title: 'The neighbours are furious', body: `Approval ${state.approval}: no new attractions until it is back above ${APPROVAL_BLOCK}.` });
+    approvalBand = band;
+  }
   // An event starting in a hall.
   for (const st of state.structures) {
     if (st.type !== 'hall') continue;
