@@ -5,12 +5,14 @@ import {
   DIG_COST, BASEMENT_LEVELS, HOTEL_CHECKIN, HOTEL_CHECKOUT, TRANSIT_VISITORS, CONFIRM_ARM_MS, SLOT_COUNT, GUIDE_OFFICES,
   FESTIVAL_REFRESH_MS, LANDMARK_MIN_FLOOR, LANDMARK_VISITORS, FIRE_BURN_TICKS, LOAN_AMOUNT, CELL_W, CELL_H,
   IMPACTS, NOISE_PENALTY, NOISE_SENSITIVE, ATTRACTIONS, APPROVAL_OBJECT, APPROVAL_BLOCK, APPROVAL_POPULAR, APPROVAL_PRESS, PLANT_SUPPLY, OBJECTION_COST,
+  ECONOMY, INSPECTION_DAY, PROTEST_VISITORS, VIRAL_VISITORS, FLOOD_MOOD, STAR_POOR_MAX,
 } from './constants.js';
 import {
   newGame, place, demolish, structureAt, reachable, happyBand, addCar, cycleRent, takeOf, priceOf, shaftsOf, isUnlocked,
   stepHour, stepWalkers, walkerStepsDone, toggleStop, dig, floorName, nightlyOf, LOWEST_FLOOR,
   previewDemolish, renameUnit, starNeeds, guideGoals, startFire, repair, repairCost, hourOf, moodCounts, cutOffCount, towerGoals, connectsHere,
   costOf, noisePenalty, fireRiskOf,
+  repairLift, fixFlood, floodRepairCost, liftRepairCost, finePer, taxOf, fillFactor,
 } from './sim.js';
 import { createAudio, trackFor } from './audio.js';
 import { nameOf, tenantOf } from './tenants.js';
@@ -300,6 +302,8 @@ function showCard(st) {
   const security = state.facilities.has('security');
   if (st.fire) rows.splice(1, 0, ['Fire', `burning ${st.fire} h${security ? '' : `, burnt out after ${FIRE_BURN_TICKS}`}`, 'poor']);
   if (st.burnt) rows.splice(1, 0, ['Burnt out', 'a shell: repair it to let it again', 'poor']);
+  const flooded = st.flooded > state.tick;                            // Sprint 15: a burst pipe
+  if (flooded) rows.splice(1, 0, ['Flooded', `no income, -${FLOOD_MOOD} happiness for ${st.flooded - state.tick} h`, 'poor']);
   // The title is the tenant's name; a vacant unit has none (hotel rooms keep theirs).
   const named = st.occupied || t.nightly;
   const biz = tenantOf(st);
@@ -311,6 +315,7 @@ function showCard(st) {
     ui.update(state, opts());
     showCard(st);
   } }] : [{ label: `Rent: ${RENT_LEVELS[st.rentLevel].label}`, onClick() { cycleRent(state, st.id); showCard(st); } }];
+  if (flooded) actions.unshift({ label: `Pump out $${floodRepairCost(st).toLocaleString()}`, onClick() { pumpOut(st); showCard(st); } });
   if (named && !st.burnt) actions.push({ label: 'Rename', onClick() { renameCard(st); } });
   cardMode = 'inspect';
   ui.showCard(st.burnt ? `Burnt ${t.label.toLowerCase()}` : named ? nameOf(st) : `${t.label} to let`, rows, actions);
@@ -392,6 +397,14 @@ function openTowerSheet() {
   const plants = state.structures.filter(x => x.type === 'plant' && reach.has(x.id));
   const risk = lets.length ? lets.reduce((n, x) => n + fireRiskOf(state, x, plants), 0) / lets.length : 0;
   rows.push(['Fire risk', risk >= 1.6 ? 'high' : risk >= 1.1 ? 'raised' : risk > 0 ? 'normal' : 'none', risk >= 1.6 ? 'poor' : '']);
+  // Sprint 15: the economy, the tower's name as a landlord, and what the city takes.
+  const eco = ECONOMY[state.economy] || ECONOMY.normal;
+  rows.push(['Economy', state.economy === 'normal' ? 'steady' : `${economyWord(state.economy).toLowerCase()} · takings ${eco.take > 1 ? '+' : ''}${Math.round((eco.take - 1) * 100)}%`, state.economy === 'recession' ? 'poor' : state.economy === 'boom' ? 'good' : '']);
+  const fill = fillFactor({ economy: 'normal', reputation: state.reputation });
+  rows.push(['Reputation', fill >= 1 ? 'clean' : `${state.reputation} move-outs remembered · lets ${Math.round((1 - fill) * 100)}% slower`, fill < 0.8 ? 'poor' : fill < 1 ? 'fair' : '']);
+  rows.push(['Unhappy (day)', `${Math.round((state.poorAvg || 0) * 100)}% of tenants`, (state.poorAvg || 0) > (STAR_POOR_MAX[Math.min(5, state.rating + 1)] ?? 1) ? 'poor' : '']);
+  rows.push(['Property tax', `$${taxOf(state).toLocaleString()} a quarter`]);
+  rows.push(['Inspector', `day ${INSPECTION_DAY} of each quarter · $${finePer(state).toLocaleString()} a problem`]);
   const { next, needs } = starNeeds(state);
   ui.showTower(`Your tower ${'★'.repeat(state.rating)}${'☆'.repeat(5 - state.rating)}`, rows,
     next ? `For ${next} stars` : 'Five stars: every need is met', needs);
@@ -491,11 +504,18 @@ function showLiftCard(st) {
   const sh = shaftsOf(state).find(x => x.col === st.col && x.lo <= st.floor && st.floor <= x.hi);
   const live = state.transit.shafts.find(x => x.col === sh.col && x.lo === sh.lo);
   cardMode = 'inspect';
-  ui.showCard(`${t.label} shaft, ${sh.lo < 1 ? `${floorName(sh.lo)} to ${sh.hi}` : `floors ${sh.lo}-${sh.hi}`}`, [
+  const rows = [
     ['Cars', String(sh.cars)],
     ['Waiting', String(live ? live.queue.length : 0)],
     [`Stop ${st.floor < 1 ? floorName(st.floor) : st.floor}`, st.closed ? 'closed' : 'open', st.closed ? 'poor' : ''],
-  ], [
+  ];
+  const actions = [];
+  if (sh.broken) {                                                     // Sprint 15: out of order
+    rows.unshift(['Out of order', `riders take the stairs for ${brokenHours(sh)} h`, 'poor']);
+    actions.push({ label: `Repair now $${liftRepairCost(state).toLocaleString()}`, onClick() { fixLift(sh); showLiftCard(st); } });
+  }
+  ui.showCard(`${t.label} shaft, ${sh.lo < 1 ? `${floorName(sh.lo)} to ${sh.hi}` : `floors ${sh.lo}-${sh.hi}`}`, rows, [
+    ...actions,
     { label: st.closed ? 'Open this stop' : 'Close this stop', onClick() {
       const res = toggleStop(state, st.col, st.floor);
       if (!res.ok) ui.status(res.reason + '.');
@@ -620,6 +640,64 @@ function focusOn(st) {
   view.selected = st.id;
 }
 let burning = new Set(state.structures.filter(x => x.fire).map(x => x.id));
+// Sprint 15: the unexpected.
+const economyWord = (e) => (e === 'boom' ? 'Boom' : e === 'recession' ? 'Recession' : 'Steady');
+function brokenHours(sh) {
+  let until = 0;
+  for (const x of state.structures) if (x.col === sh.col && x.type === sh.type && x.floor >= sh.lo && x.floor <= sh.hi) until = Math.max(until, x.broken || 0);
+  return Math.max(0, until - state.tick);
+}
+const shaftName = (sh) => `${TYPES[sh.type].label} at ${sh.lo < 1 ? floorName(sh.lo) : 'floor ' + sh.lo}-${sh.hi}`;
+function fixLift(sh) {
+  const res = repairLift(state, sh.col, sh.lo);
+  audio.play(res.ok ? 'repair' : 'error');
+  ui.status(res.ok ? `Repaired the ${shaftName(sh).toLowerCase()} for $${res.cost.toLocaleString()}.` : res.reason + '.');
+  if (res.ok) cards.dismiss(`lift:${sh.col}:${sh.lo}`);
+  ui.update(state, opts());
+  return res.ok;
+}
+function pumpOut(st) {
+  const res = fixFlood(state, st.id);
+  audio.play(res.ok ? 'repair' : 'error');
+  ui.status(res.ok ? `Pumped out ${unitName(st).toLowerCase()} for $${res.cost.toLocaleString()}.` : res.reason + '.');
+  if (res.ok) cards.dismiss(`flood:${st.id}`);
+  ui.update(state, opts());
+  return res.ok;
+}
+let outageSeen = false;
+let economySeen = state.economy;
+function eventCards(ev, spread) {
+  for (const st of spread) {                                          // a fire nobody put out
+    audio.play('alarm');
+    cards.show({ kind: 'fire', key: `fire:${st.id}`, title: `The fire spread to ${floorName(st.floor)}!`,
+      body: `${unitName(st)} is burning too. Security in range stops a fire before it spreads.`, action: { label: 'Show me', run: () => focusOn(st) } });
+    burning.add(st.id);
+  }
+  if (!ev) return;
+  for (const sh of ev.breakdowns) {
+    audio.play('error');
+    cards.show({ kind: 'warn', key: `lift:${sh.col}:${sh.lo}`, title: 'Lift broken down', sticky: true,
+      body: `The ${shaftName(sh).toLowerCase()} is out of order: riders take the stairs for ${brokenHours(sh)} h. Busy lifts break more.`,
+      action: { label: `Repair $${liftRepairCost(state).toLocaleString()}`, run: () => fixLift(sh) } });
+  }
+  if (ev.flood) {
+    const st = ev.flood;
+    cards.show({ kind: 'warn', key: `flood:${st.id}`, title: `Burst pipe on ${floorName(st.floor)}!`, sticky: true,
+      body: `${unitName(st)} is flooded: no income and unhappy tenants for ${st.flooded - state.tick} h. A plant room nearby makes it rarer.`,
+      action: { label: `Pump out $${floodRepairCost(st).toLocaleString()}`, run: () => { focusOn(st); pumpOut(st); } } });
+  }
+  if (ev.inspection) {
+    const { fine, found } = ev.inspection;
+    const list = [[found.poor, 'unhappy unit'], [found.dirty, 'dirty room'], [found.burnt, 'burnt shell'], [found.cut, 'cut-off unit']]
+      .filter(([n]) => n).map(([n, w]) => `${n} ${w}${n > 1 ? 's' : ''}`);
+    if (fine) { audio.play('loan'); cards.show({ kind: 'money', key: 'inspection', title: `Inspector's fine: $${fine.toLocaleString()}`, hold: 8000, body: `Found ${list.join(', ')}. $${finePer(state).toLocaleString()} each, paid at once.` }); }
+    else cards.show({ kind: 'good', key: 'inspection', title: 'Inspection passed', body: 'The city inspector found nothing to fine.' });
+  }
+  if (ev.buzz === 'protest') cards.show({ kind: 'warn', key: 'buzz', title: 'Protest outside!', hold: 8000,
+    body: `The neighbours object to the tower: ${Math.round((1 - PROTEST_VISITORS) * 100)}% fewer visitors today. Win them back with transit, clinics and gardens.` });
+  if (ev.buzz === 'viral') cards.show({ kind: 'festival', key: 'buzz', title: 'Your tower went viral!',
+    body: `Everyone is posting it: ${Math.round((VIRAL_VISITORS - 1) * 100)}% more visitors today.` });
+}
 const crowdsSeen = new Map();
 let lastMoveInCard = -1e9;
 let starsShown = state.rating;
@@ -658,6 +736,23 @@ function towerEvents(n) {
       body: `The tower draws ${state.power.demand} of ${state.power.supply} power: takings and moods drop. A plant room adds ${PLANT_SUPPLY}.` });
     else { cards.dismiss('power'); cards.show({ kind: 'good', key: 'power-ok', title: 'Power restored', body: `${state.power.demand} of ${state.power.supply} power.` }); }
     brownoutSeen = state.brownout;
+  }
+  // Sprint 15: a city power cut, and the economy changing.
+  const outage = state.outage > state.tick;
+  if (outage !== outageSeen) {
+    if (outage) cards.show({ kind: 'warn', key: 'outage', title: 'City power cut', sticky: true,
+      body: `The street is dark for ${state.outage - state.tick} h: only plant rooms give power (${PLANT_SUPPLY} each).` });
+    else { cards.dismiss('outage'); cards.show({ kind: 'good', key: 'outage-ok', title: 'City power back', body: 'The street supply is on again.' }); }
+    outageSeen = outage;
+  }
+  if (state.economy !== economySeen) {
+    const eco = ECONOMY[state.economy] || ECONOMY.normal;
+    if (state.economy === 'recession') cards.show({ kind: 'money', key: 'economy', title: 'Recession', hold: 8000,
+      body: `Takings ${Math.round((eco.take - 1) * 100)}% and vacant units let slowly this quarter. Keep cash in hand.` });
+    else if (state.economy === 'boom') cards.show({ kind: 'good', key: 'economy', title: 'Boom!', hold: 8000,
+      body: `Takings +${Math.round((eco.take - 1) * 100)}% and units let fast this quarter.` });
+    else cards.show({ kind: 'good', key: 'economy', title: 'The economy steadies', body: 'Takings back to normal.' });
+    economySeen = state.economy;
   }
   const band = state.approval >= APPROVAL_POPULAR ? 3 : state.approval < APPROVAL_BLOCK ? 0 : state.approval < APPROVAL_OBJECT ? 1 : 2;
   if (band !== approvalBand) {
@@ -700,6 +795,7 @@ function advance(now) {
   if (paused() || state.over) { lastTickAt = now; checkEnds(); return; }   // G-29: game over stops the clock
   const ms = tickMs();
   let n = 0, left = 0, report = null, fire = null, vip = null, net = 0;
+  const spread = [], evs = [];
   while (now - lastTickAt >= ms && n < 5) {
     lastTickAt += ms;
     const r = stepHour(state);              // finishes the hour's walker sub-steps, then ticks
@@ -711,6 +807,8 @@ function advance(now) {
     if (r.report) { if (!quarterHadPoor) addGoals(['quiet']); quarterHadPoor = false; }
     if (r.fire) fire = r.fire;
     if (r.vip) vip = r.vip;
+    if (r.spread) spread.push(...r.spread);
+    if (r.events) evs.push(r.events);
     renderer.onTick(state);
     n++;
     if (state.tick % AUTOSAVE_TICKS === 0) saveGame(state);
@@ -723,6 +821,8 @@ function advance(now) {
   if (stepped) liftSounds();
   towerSounds(n, net);
   towerEvents(n);
+  if (spread.length && !evs.length) eventCards(null, spread);
+  evs.forEach((ev, i) => eventCards(ev, i ? [] : spread));
   if (n) {
     ui.update(state, opts()); updateGuide(); if (ui.towerOpen()) openTowerSheet();
     // Sprint 6: say so once when units first turn poor, and again only after they recover.

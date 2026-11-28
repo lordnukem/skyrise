@@ -19,8 +19,8 @@ import { trackFor, FESTIVAL_TRACK, ambienceMix, panFor } from '../src/audio.js';
 import { MUSIC, SFX } from '../tools/audio/score.mjs';
 import { existsSync, readdirSync } from 'node:fs';
 import { TRADE_PENALTY, START_CASH as START_CASH_2, TOOL_ORDER, TICK_MS, AUTOSAVE_TICKS, DAYS_PER_QUARTER, APPROVAL_POPULAR, POPULAR_VISITORS, TRANSIT_VISITORS as TRANSIT_VISITORS_2 } from '../src/constants.js';
-import { shopVisitors, noisePenalty, powerOf, approvalOf, prestigeOf, fireRiskOf, costOf, canPlace as canPlace14 } from '../src/sim.js';
-import { IMPACTS, GRID_SUPPLY, PLANT_SUPPLY, POWER_PRICE, APPROVAL_OBJECT, APPROVAL_BLOCK, APPROVAL_PRESS, APPROVAL_FIRE, APPROVAL_BURNT, OBJECTION_COST, SPRINKLER_RISK, BROWNOUT_TAKE, MOOD_TAKE as MOOD_TAKE_14 } from '../src/constants.js';
+import { SIM, repairLift, fixFlood, floodRepairCost, fillFactor, shopVisitors, noisePenalty, powerOf, approvalOf, prestigeOf, fireRiskOf, costOf, canPlace as canPlace14 } from '../src/sim.js';
+import { EVENT_GRACE_TICKS, LIFT_BREAK_HOURS, LIFT_REPAIR_COST, OUTAGE_HOURS, FLOOD_HOURS, ECONOMY, INSPECTION_DAY, INSPECTION_HOUR, INSPECTION_FINE, BUZZ_HOUR, PROTEST_VISITORS, VIRAL_VISITORS, FIRE_SPREAD_TICKS, IMPACTS, GRID_SUPPLY, PLANT_SUPPLY, POWER_PRICE, APPROVAL_OBJECT, APPROVAL_BLOCK, APPROVAL_PRESS, APPROVAL_FIRE, APPROVAL_BURNT, OBJECTION_COST, SPRINKLER_RISK, BROWNOUT_TAKE, MOOD_TAKE as MOOD_TAKE_14 } from '../src/constants.js';
 import {
   TYPES, START_CASH, START_LOBBY_WIDTH, GRID_WIDTH, SHOP_WALKINS, SHOP_VISITOR_RATIO, STAR_POP,
   WAIT_BUSY, HAPPY_NEUTRAL, LEAVE_TICKS, HOURS_PER_DAY, SAVE_VERSION,
@@ -36,6 +36,7 @@ import { easeOutCubic, easeInOutCubic, easeOutBack, smoothstep, hash01, approach
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
+SIM.events = false;          // Sprint 15: random events off for the older tests (the S15 tests turn them on)
 const always = () => 0.01;  // rng that always fills a vacant unit, but never starts a fire (0.01 > FIRE_CHANCE)
 const never = () => 1;   // rng that never fills
 
@@ -1372,7 +1373,7 @@ test('5c: a v6 save loads with nothing burning; v7 fields round-trip and bad one
   const cb = c.structures.find(x => x.id === b.id);
   assert.equal(cb.burnt, true); assert.equal(cb.occupied, false, 'burnt forces vacant'); assert.equal(cb.fire, 0);
   assert.equal(c.vip, null); assert.equal(c.loan, null); assert.equal(c.wonAt, null); assert.equal(c.over, true);
-  assert.equal(deserialize({ ...blob, version: 8 }), null);
+  assert.equal(deserialize({ ...blob, version: SAVE_VERSION + 1 }), null, 'a save from a future version is refused');
 });
 
 // Sprint 6: mood indication.
@@ -1654,6 +1655,150 @@ test('14: attractions bring visitors and earn; cinemas sell seats at show times'
   const t = newGame(); t.cash = 1e6;
   assert.match(place(t, 'themepark', LOBBY_LEFT, 2).reason, /Unlocks at 4 stars/);
 });
+
+// ---- Sprint 15: the unexpected, and mistakes that cost more ---------------------------------------
+// Each S15 test turns events on and puts them back off afterwards.
+function withEvents(fn) { SIM.events = true; try { fn(); } finally { SIM.events = false; } }
+// A small tower (under FIRE_MIN_UNITS let units, so no random fire): a lift to floor 6, five offices.
+function smallTower() {
+  const s = newGame(); s.cash = 1e6;
+  for (let f = 1; f <= 6; f++) must(place(s, 'elevator', LOBBY_LEFT - 1, f));
+  for (let f = 2; f <= 6; f++) must(place(s, 'office', LOBBY_LEFT, f));
+  stepTick(s, always);                                              // everyone moves in
+  return s;
+}
+const zero = () => 0;                                               // every chance comes up
+
+test('15: no random events in the first quarter, however unlucky', () => withEvents(() => {
+  const s = smallTower();
+  for (let i = 0; i < 20; i++) { const r = stepTick(s, zero); assert.equal(r.events, null); }
+  assert.ok(s.structures.every(x => !x.broken && !x.flooded) && !s.outage);
+}));
+test('15: bad luck: a lift breaks (riders take the stairs), the city cuts the power, a pipe bursts', () => withEvents(() => {
+  const s = smallTower();
+  s.tick = EVENT_GRACE_TICKS;
+  const top = s.structures.find(x => x.type === 'office' && x.floor === 6);
+  const r = stepTick(s, zero);
+  assert.equal(r.events.breakdowns.length, 1, 'the shaft broke');
+  assert.ok(guestShafts(s).length === 0, 'and carries nobody');
+  assert.ok(s.service[top.id].walk > 0, 'so riders climb the stairs');
+  assert.ok(r.events.outage && s.outage > s.tick, 'the street is cut off');
+  assert.equal(s.power.supply, 0, 'no plant room: no power at all');
+  assert.ok(r.events.flood && r.events.flood.flooded > s.tick, 'a unit flooded');
+  // Repairs: the lift now, for LIFT_REPAIR_COST; the flood for its share of the unit's price.
+  const cash = s.cash, cell = s.structures.find(x => x.type === 'elevator' && x.floor === 3);
+  must(repairLift(s, cell.col, cell.floor));
+  assert.equal(s.cash, cash - LIFT_REPAIR_COST * Math.max(1, s.rating), 'x stars');
+  assert.equal(guestShafts(s).length, 1, 'running again');
+  assert.equal(repairLift(s, cell.col, cell.floor).ok, false, 'a running lift needs no repair');
+  const fl = r.events.flood, c2 = s.cash;
+  must(fixFlood(s, fl.id));
+  assert.equal(s.cash, c2 - floodRepairCost(fl), 'pumped out for its share of the price');
+  assert.equal(fl.flooded, 0);
+  assert.equal(s.quarter.repairs, LIFT_REPAIR_COST * Math.max(1, s.rating) + floodRepairCost(fl), 'repairs are counted in the quarter');
+  // Left alone, a breakdown and a power cut end by themselves.
+  const t = smallTower(); t.tick = EVENT_GRACE_TICKS; stepTick(t, zero);
+  for (let i = 0; i < Math.max(LIFT_BREAK_HOURS, OUTAGE_HOURS); i++) stepTick(t, never);
+  assert.equal(guestShafts(t).length, 1); assert.equal(t.power.supply, GRID_SUPPLY);
+}));
+test('15: a flooded unit earns nothing and its tenants sour', () => withEvents(() => {
+  const s = smallTower();
+  const u = s.structures.find(x => x.type === 'office' && x.floor === 2);
+  u.happy = 80; u.flooded = s.tick + FLOOD_HOURS;
+  const before = s.quarter.income.office;
+  stepTick(s, never);
+  const others = s.structures.filter(x => x.type === 'office' && x !== u && x.occupied).length;
+  assert.ok(s.quarter.income.office - before <= others * TYPES.office.rent * 1.2, 'the flooded office paid nothing');
+  for (let i = 0; i < 6; i++) stepTick(s, never);
+  assert.ok(u.happy < 60, `happiness ${u.happy.toFixed(0)} falls`);
+}));
+test('15: each quarter from the second brings a recession, a boom or neither', () => withEvents(() => {
+  const s = smallTower();
+  s.tick = 2 * QUARTER_TICKS - 1;
+  assert.ok(stepTick(s, zero).report);
+  assert.equal(s.economy, 'recession');
+  const o = s.structures.find(x => x.type === 'office' && x.floor === 2);
+  const slump = takeOf(s, o);
+  s.tick = 3 * QUARTER_TICKS - 1;
+  stepTick(s, () => (ECONOMY.recession.chance + ECONOMY.boom.chance / 2));
+  assert.equal(s.economy, 'boom');
+  assert.ok(takeOf(s, o) > slump * 1.3, 'a boom pays more than a recession');
+  assert.ok(fillFactor({ economy: 'recession', reputation: 0 }) < fillFactor({ economy: 'boom', reputation: 0 }));
+}));
+test('15: the inspector fines every poor unit, dirty room, burnt shell and cut-off unit', () => withEvents(() => {
+  const s = smallTower();
+  const offices = s.structures.filter(x => x.type === 'office');
+  offices[0].happy = 10; offices[1].burnt = true; offices[1].occupied = false;
+  must(place(s, 'office', LOBBY_LEFT + 20, 1));                     // a cut-off unit off to the side, on floor 1, no path
+  s.tick = QUARTER_TICKS + (INSPECTION_DAY - 1) * HOURS_PER_DAY + INSPECTION_HOUR - 1;
+  const cash = s.cash;
+  const r = stepTick(s, never);
+  assert.ok(r.events.inspection, 'the inspector called');
+  const { found, fine } = r.events.inspection;
+  assert.ok(found.poor >= 1 && found.burnt === 1, JSON.stringify(found));
+  assert.equal(fine, (found.poor + found.dirty + found.burnt + found.cut) * INSPECTION_FINE * Math.max(1, s.rating), 'x stars');
+  assert.equal(s.quarter.fines, fine);
+  assert.ok(s.cash <= cash - fine + r.income, 'the fine is paid at once');
+  // Once a quarter only.
+  s.tick = QUARTER_TICKS + (INSPECTION_DAY - 1) * HOURS_PER_DAY + INSPECTION_HOUR - 1;
+  assert.equal(stepTick(s, never).events.inspection, null);
+}));
+test('15: a protest halves visitors for the day; a viral day lifts them', () => withEvents(() => {
+  const s = smallTower();
+  const base = s.visitors;
+  s.buzz = { kind: 'protest', until: s.tick + 5 }; stepTick(s, never);
+  assert.equal(s.visitors, Math.round(base * PROTEST_VISITORS));
+  s.buzz = { kind: 'viral', until: s.tick + 5 }; stepTick(s, never);
+  assert.equal(s.visitors, Math.round(base * VIRAL_VISITORS));
+  // A protest comes only while the neighbours object.
+  const t = smallTower();
+  t.tick = QUARTER_TICKS + BUZZ_HOUR - 1;
+  assert.equal(stepTick(t, zero).events.buzz, null, 'content neighbours do not protest');
+}));
+test('15: an unchecked fire spreads to the unit next door; security stops it first', () => withEvents(() => {
+  const s = smallTower();
+  const a = s.structures.find(x => x.type === 'office' && x.floor === 3), above = s.structures.find(x => x.type === 'office' && x.floor === 4);
+  must(startFire(s, a.id));
+  const spread = [];
+  for (let i = 0; i < FIRE_SPREAD_TICKS; i++) spread.push(...stepTick(s, never).spread);
+  assert.ok(spread.length === 1 && (spread[0].fire > 0), `spread to ${spread.map(x => x.floor)}`);
+  assert.ok([2, 4].includes(spread[0].floor), 'to the floor above or below');
+  void above;
+  // With security in range the fire is out before it can spread.
+  const t = smallTower();
+  t.rating = 5; must(place(t, 'security', LOBBY_LEFT + 3, 2));
+  const b = t.structures.find(x => x.type === 'office' && x.floor === 3);
+  must(startFire(t, b.id));
+  const sp = [];
+  for (let i = 0; i < FIRE_SPREAD_TICKS + 2; i++) sp.push(...stepTick(t, never).spread);
+  assert.equal(sp.length, 0);
+}));
+test('15: move-outs cost reputation, which slows new lets until it is forgiven', () => withEvents(() => {
+  const s = smallTower();
+  assert.equal(fillFactor(s), 1);
+  for (const o of s.structures.filter(x => x.type === 'office')) { o.happy = 0; o.unhappy = LEAVE_TICKS - 1; }
+  stepTick(s, never);
+  assert.ok(s.reputation >= 5, `reputation ${s.reputation}`);
+  assert.ok(fillFactor(s) < 0.7, `fill ${fillFactor(s).toFixed(2)}`);
+  s.tick = QUARTER_TICKS + HOURS_PER_DAY - 1;                         // midnight after the grace quarter
+  const r0 = s.reputation; stepTick(s, never);
+  assert.equal(s.reputation, r0 - 1, 'forgiven a little each midnight');
+}));
+test('15: a v8 save keeps broken lifts, floods, the economy and the rest; bad values are clamped', () => withEvents(() => {
+  const s = smallTower();
+  s.tick = EVENT_GRACE_TICKS; stepTick(s, zero);
+  s.economy = 'boom'; s.buzz = { kind: 'viral', until: s.tick + 3 }; s.reputation = 4; s.inspected = 2;
+  const back = deserialize(JSON.parse(JSON.stringify(serialize(s))));
+  assert.deepEqual(back.structures.map(x => [x.broken, x.flooded]), s.structures.map(x => [x.broken, x.flooded]));
+  assert.equal(back.outage, s.outage); assert.equal(back.economy, 'boom'); assert.deepEqual(back.buzz, s.buzz);
+  assert.equal(back.reputation, 4); assert.equal(back.inspected, 2);
+  const bad = JSON.parse(JSON.stringify(serialize(s)));
+  bad.state.economy = 'bubble'; bad.state.outage = s.tick + 9999; bad.state.reputation = -3; bad.state.buzz = { kind: 'riot', until: 1e9 };
+  bad.state.structures[1].broken = s.tick + 9999;
+  const c = deserialize(bad);
+  assert.equal(c.economy, 'normal'); assert.ok(c.outage <= c.tick + OUTAGE_HOURS); assert.equal(c.reputation, 0); assert.equal(c.buzz, null);
+  assert.ok(c.structures[1].broken <= c.tick + LIFT_BREAK_HOURS);
+}));
 
 // Sprint 7: trade, cut-off units, goals, and the starter guide.
 test('trade: a shop loses 20% when most nearby let people are poor, and not otherwise', () => {

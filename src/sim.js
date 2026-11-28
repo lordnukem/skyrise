@@ -15,8 +15,12 @@ import {
   PARKING_USERS, PERK_BONUS, CLINIC_RANGE, PLANT_RANGE, TRANSIT_VISITORS, GUIDE_OFFICES, NAME_MAX,
   STAR_VIP, FIRE_CHANCE, FIRE_MIN_UNITS, FIRE_OUT_TICKS, FIRE_BURN_TICKS, FIRE_SCARE, REPAIR_RATIO, SECURITY_RANGE,
   VIP_DAY, VIP_HOUR, LANDMARK_MIN_FLOOR, LANDMARK_VISITORS, LOAN_AMOUNT, LOAN_INTEREST, LOAN_REPAY_SHARE,
+  EVENT_GRACE_TICKS, LIFT_BREAK_CHANCE, LIFT_BREAK_STRAIN, LIFT_BREAK_HOURS, LIFT_REPAIR_COST, OUTAGE_CHANCE, OUTAGE_HOURS, FLOOD_CHANCE, FLOOD_HOURS, FLOOD_MOOD, FLOOD_REPAIR_SHARE, ECONOMY, INSPECTION_DAY, INSPECTION_HOUR, INSPECTION_FINE, BUZZ_HOUR, PROTEST_CHANCE, PROTEST_VISITORS, VIRAL_CHANCE, VIRAL_PRESTIGE, VIRAL_APPROVAL, VIRAL_VISITORS, FIRE_SPREAD_TICKS, REPUTATION_PER_LEAVE, REPUTATION_FILL, REPUTATION_FILL_MIN, REPUTATION_DECAY, PROPERTY_TAX, STAR_POOR_MAX, STAR_MOOD_HOURS,
 } from './constants.js';
 import { cleanName } from './tenants.js';
+
+// Sprint 15: random events can be switched off (the older unit tests check exact sums without them).
+export const SIM = { events: true };
 
 export function newGame() {
   const s = {
@@ -39,6 +43,9 @@ export function newGame() {
     loan: null,                       // { owed }, saved (G-29)
     wonAt: null,                      // the tick the tower was crowned, saved (G-28)
     over: false,                      // game over: stepTick stops, saved (G-29)
+    // Sprint 15, all saved: the city's power cut (until tick), this quarter's economy, a protest or
+    // viral day ({ kind, until }), the tower's reputation (move-outs, forgiven daily), the last inspection.
+    outage: 0, economy: 'normal', buzz: null, reputation: 0, inspected: 0,
   };
   const start = Math.floor((s.width - START_LOBBY_WIDTH) / 2);
   for (let i = 0; i < START_LOBBY_WIDTH; i++) addStructure(s, 'lobby', start + i, 1);
@@ -47,7 +54,7 @@ export function newGame() {
 }
 
 function newQuarter(starsAt) {
-  return { income: { office: 0, shop: 0, flat: 0, food: 0, hotel: 0, hall: 0, arcade: 0, cinema: 0, aquarium: 0, themepark: 0 }, upkeep: 0, power: 0, left: 0, loan: 0, starsAt };
+  return { income: { office: 0, shop: 0, flat: 0, food: 0, hotel: 0, hall: 0, arcade: 0, cinema: 0, aquarium: 0, themepark: 0 }, upkeep: 0, power: 0, fines: 0, repairs: 0, tax: 0, left: 0, loan: 0, starsAt };
 }
 
 function addStructure(s, type, col, floor) {
@@ -56,7 +63,7 @@ function addStructure(s, type, col, floor) {
   // `dirty` marks a hotel room that needs housekeeping; `tenant` counts the tenants who have moved in
   // (it picks the facade and name) and `name` is a custom name, or null; `fire` counts the hours a unit has burned
   // (0 when not burning) and `burnt` marks a shell that cannot be let. Carried on every structure to keep saves uniform.
-  const st = { id: s.nextId++, type, col, floor, occupied: false, happy: HAPPY_NEUTRAL, unhappy: 0, cars: 0, sold: false, rentLevel: 'normal', closed: false, dirty: false, tenant: 0, name: null, fire: 0, burnt: false };
+  const st = { id: s.nextId++, type, col, floor, occupied: false, happy: HAPPY_NEUTRAL, unhappy: 0, cars: 0, sold: false, rentLevel: 'normal', closed: false, dirty: false, tenant: 0, name: null, fire: 0, burnt: false, broken: 0, flooded: 0 };
   s.structures.push(st);
   return st;
 }
@@ -389,13 +396,15 @@ export function shaftsOf(s, grid = buildGrid(s)) {
     let cars = 1;
     const closed = [];
     for (let f = lo; f <= hi; f++) { const c = grid.get(key(st.col, f)); seen.add(c.id); cars += c.cars || 0; if (c.closed) closed.push(f); }
-    out.push({ col: st.col, lo, hi, type: st.type, cars: Math.min(LIFT_MAX_CARS, cars), closed });
+    let broken = false;                                                // Sprint 15: any cell out of service stops the shaft
+    for (let f = lo; f <= hi; f++) if (grid.get(key(st.col, f)).broken > s.tick) broken = true;
+    out.push({ col: st.col, lo, hi, type: st.type, cars: Math.min(LIFT_MAX_CARS, cars), closed, broken });
   }
   return out;
 }
 
 // The shafts guests ride: every lift except the staff-only service lift.
-export const guestShafts = (s, grid) => shaftsOf(s, grid).filter(sh => !TYPES[sh.type].staff);
+export const guestShafts = (s, grid) => shaftsOf(s, grid).filter(sh => !TYPES[sh.type].staff && !sh.broken);   // Sprint 15: a broken shaft carries nobody
 
 // A shaft serves a floor it spans and stops at; an express shaft only where a lobby is built.
 const serves = (sh, f, lobbies) => sh.lo <= f && f <= sh.hi && (sh.type !== 'express' || lobbies.has(f)) && !sh.closed.includes(f);
@@ -466,7 +475,7 @@ export function liftService(s, reach, hour, weekend, shafts = guestShafts(s)) {
 // Fill in the derived numbers without advancing time.
 function refreshDerived(s, reach, grid = buildGrid(s)) {
   const all = shaftsOf(s, grid);
-  const shafts = all.filter(sh => !TYPES[sh.type].staff);
+  const shafts = all.filter(sh => !TYPES[sh.type].staff && !sh.broken);
   s.service = liftService(s, reach, hourOf(s.tick), isWeekend(s.tick), shafts);
   // The load at the type's weekday peak hour, so the card can warn off-peak.
   const peaks = new Map();
@@ -489,12 +498,13 @@ function refreshDerived(s, reach, grid = buildGrid(s)) {
   s.prestige = prestigeOf(s, reach);
   const draw = s.structures.reduce((n, x) => n + (TYPES[x.type].draw && x.occupied && !x.fire && reach.has(x.id) ? TYPES[x.type].draw : 0), 0);
   const base = shopVisitors(pop) + (s.facilities.has('transit') ? TRANSIT_VISITORS : 0) + (s.facilities.has('landmark') ? LANDMARK_VISITORS : 0) + draw;
-  s.visitors = s.approval >= APPROVAL_POPULAR ? Math.round(base * POPULAR_VISITORS) : base;
+  const buzz = s.buzz && s.buzz.until > s.tick ? (s.buzz.kind === 'protest' ? PROTEST_VISITORS : VIRAL_VISITORS) : 1;   // Sprint 15
+  s.visitors = Math.round((s.approval >= APPROVAL_POPULAR ? base * POPULAR_VISITORS : base) * buzz);
   const cars = shafts.reduce((n, sh) => n + sh.cars, 0);
   const capacity = cars > 0 ? cars * ELEVATOR_CAPACITY : STAIR_ONLY_CAPACITY;
   s.strain = pop / capacity;
   const unreachable = units.filter(u => !reach.has(u.id)).length;
-  s.rating = computeRating(pop, s.strain, units.length ? unreachable / units.length : 0, s.facilities);
+  s.rating = computeRating(pop, s.strain, units.length ? unreachable / units.length : 0, s.facilities, s.poorAvg || 0);
   if (s.vip?.review !== 'good') s.rating = Math.min(s.rating, STAR_VIP - 1);   // G-27: the VIP gates STAR_VIP
   if (s.wonAt == null && s.rating === 5 && s.facilities.has('landmark')) s.wonAt = s.tick;   // G-28: crowned
   s.noise = noiseOf(s, grid);
@@ -566,7 +576,8 @@ export function powerOf(s, reach = reachable(s)) {
     if (st.type === 'plant' && reach.has(st.id)) plants++;
   }
   demand = Math.round(demand);
-  return { demand, supply: GRID_SUPPLY + plants * PLANT_SUPPLY, bill: Math.round(demand * POWER_PRICE) };
+  const street = s.outage > s.tick ? 0 : GRID_SUPPLY;              // Sprint 15: a city power cut leaves only the plant rooms
+  return { demand, supply: street + plants * PLANT_SUPPLY, bill: Math.round(demand * POWER_PRICE) };
 }
 
 // Prestige the VIP sees: the impacts of reachable structures (let units only while let), capped.
@@ -697,8 +708,9 @@ function dinersOf(s, reach, hour) {
 }
 
 // `facilities` is the Set of reachable service types; a missing one caps the stars.
-export function computeRating(population, strain, unreachableRatio, facilities = new Set()) {
+export function computeRating(population, strain, unreachableRatio, facilities = new Set(), poorShare = 0) {
   let stars = 1 + STAR_POP.filter(p => population >= p).length;
+  for (const level in STAR_POOR_MAX) if (poorShare > STAR_POOR_MAX[level]) stars = Math.min(stars, level - 1);   // Sprint 15
   if (strain > 1) stars -= 1;
   if (unreachableRatio > VACANCY_PENALTY_RATIO) stars -= 1;
   for (const level in STAR_REQUIRES) if (STAR_REQUIRES[level].some(x => !facilities.has(x))) stars = Math.min(stars, level - 1);
@@ -721,6 +733,7 @@ export function starNeeds(s) {
     for (const type of STAR_REQUIRES[level]) needs.push({ id: type, label: `${TYPES[type].label} with a path to the lobby`, met: s.facilities.has(type) });
   }
   if (next >= STAR_VIP) needs.push({ id: 'vip', label: `A good VIP review (a clean ${TYPES.hotel.label.toLowerCase()} at Good happiness when the VIP calls, day ${VIP_DAY} of the quarter at ${VIP_HOUR}:00)`, met: s.vip?.review === 'good' });
+  if (STAR_POOR_MAX[next] != null) needs.push({ id: 'mood', label: `At most ${Math.round(STAR_POOR_MAX[next] * 100)}% of tenants unhappy over the day (now ${Math.round((s.poorAvg || 0) * 100)}%)`, met: (s.poorAvg || 0) <= STAR_POOR_MAX[next] });
   needs.push({ id: 'strain', label: `Lifts keep up (load ${Math.round(s.strain * 100)}% of 100%)`, met: s.strain <= 1 });
   needs.push({ id: 'reach', label: `At most ${VACANCY_PENALTY_RATIO * 100}% of units cut off (now ${Math.round(cut * 100)}%)`, met: cut <= VACANCY_PENALTY_RATIO });
   return { next, needs };
@@ -745,7 +758,8 @@ export function takeOf(s, st) {
   const trade = (t.perVisitor ? t.perVisitor * s.visitors : 0) + diners;
   // S7-4: shops and food courts lose trade when most of the people near them are poor.
   const hurt = (t.perVisitor || t.perDiner) && nearbyPoorShare(s, st) > TRADE_POOR_SHARE ? TRADE_PENALTY : 1;
-  return Math.round((t.rent + trade * hurt + guests) * RENT_LEVELS[st.rentLevel].take * MOOD_TAKE[happyBand(st.happy)] * (s.brownout ? BROWNOUT_TAKE : 1));
+  const econ = (ECONOMY[s.economy] || ECONOMY.normal).take;          // Sprint 15: a recession or a boom
+  return Math.round((t.rent + trade * hurt + guests) * RENT_LEVELS[st.rentLevel].take * MOOD_TAKE[happyBand(st.happy)] * (s.brownout ? BROWNOUT_TAKE : 1) * econ);
 }
 // Share of the let people within TRADE_RANGE floors of `st` who are poor (0 when nobody is near).
 export function nearbyPoorShare(s, st, range = TRADE_RANGE) {
@@ -802,6 +816,7 @@ export function stepTick(s, rng = Math.random) {
   let upkeep = 0;
   let left = 0;
   let sales = 0;
+  const spread = [];                                                  // Sprint 15: units a fire spread to
   for (const st of s.structures) {
     const t = TYPES[st.type];
     if (t.kind === 'unit') {
@@ -813,7 +828,11 @@ export function stepTick(s, rng = Math.random) {
         } else if (st.fire >= FIRE_BURN_TICKS) {
           st.fire = 0; st.burnt = true; st.occupied = false; st.unhappy = 0;
           if (!t.nightly) st.name = null;
-        } else st.fire++;
+        } else {
+          st.fire++;
+          // Sprint 15: a fire nobody puts out spreads to a neighbouring let unit every FIRE_SPREAD_TICKS hours.
+          if (st.fire % FIRE_SPREAD_TICKS === 0) { const n = spreadTarget(s, st); if (n) { n.fire = 1; spread.push(n); } }
+        }
       }
       else if (!reach.has(st.id)) {                                       // tenants walk out, and their name goes with them
         if (st.occupied && !t.nightly) st.name = null;
@@ -821,7 +840,7 @@ export function stepTick(s, rng = Math.random) {
       }
       else if (st.burnt) { /* a shell: nobody moves in until it is repaired */ }
       else if (t.nightly) { /* hotel rooms let by the night: hotelHour below */ }
-      else if (!st.occupied && rng() < FILL_CHANCE * RENT_LEVELS[st.rentLevel].fill * st.happy / HAPPY_NEUTRAL) {
+      else if (!st.occupied && rng() < FILL_CHANCE * RENT_LEVELS[st.rentLevel].fill * st.happy / HAPPY_NEUTRAL * fillFactor(s)) {
         st.occupied = true;
         st.tenant += 1;                                                    // a new tenant may bring a new business
         // A flat sells once; after the owner leaves, the next buyer pays them, not you.
@@ -838,7 +857,7 @@ export function stepTick(s, rng = Math.random) {
     if (!sv) continue;
     const noise = noisePenalty(s, st);
     const staff = s.cleaners.get(st.id)?.guestLift ? STAFF_LIFT_PENALTY : 0;
-    const dark = s.brownout ? BROWNOUT_MOOD : 0;
+    const dark = (s.brownout ? BROWNOUT_MOOD : 0) + (st.flooded > s.tick ? FLOOD_MOOD : 0);   // Sprint 15: a flooded unit too
     const target = Math.max(0, Math.min(100, 100 - WAIT_PENALTY * sv.wait - WALK_PENALTY_PER_FLOOR * sv.walk + RENT_LEVELS[st.rentLevel].happy
       - noise - staff - dark + perkBonus(s, st.id)));
     st.happy += (target - st.happy) * (target < st.happy ? HAPPY_FALL : HAPPY_RISE);
@@ -846,6 +865,7 @@ export function stepTick(s, rng = Math.random) {
     st.unhappy = st.happy < LEAVE_AT ? st.unhappy + 1 : 0;
     if (st.unhappy >= LEAVE_TICKS) {
       st.occupied = false; st.unhappy = 0; left++;
+      s.reputation = (s.reputation || 0) + REPUTATION_PER_LEAVE;     // Sprint 15: word gets around
       if (TYPES[st.type].nightly) st.dirty = true; else st.name = null;
     }
   }
@@ -861,11 +881,13 @@ export function stepTick(s, rng = Math.random) {
     vip = best >= 0 && best + (s.prestige || 0) >= HAPPY_GOOD && (s.approval ?? APPROVAL_BASE) >= APPROVAL_PRESS ? 'good' : 'poor';
     s.vip = { review: vip, quarter: quarterOf(s.tick) };
   }
+  // Sprint 15: the share of let units that are poor, averaged over about a day, for the rating.
+  if (SIM.events) { const m = moodCounts(s), n = m.good + m.fair + m.poor; s.poorAvg = (s.poorAvg || 0) + ((n ? m.poor / n : 0) - (s.poorAvg || 0)) / STAR_MOOD_HOURS; }
   refreshDerived(s, reach, grid);
   income += sales;
   for (const st of s.structures) {
     const t = TYPES[st.type];
-    if (t.kind !== 'unit' || !st.occupied || st.fire) continue;          // no income while it burns
+    if (t.kind !== 'unit' || !st.occupied || st.fire || st.flooded > s.tick) continue;   // no income while it burns or is flooded
     const take = takeOf(s, st);
     income += take;
     s.quarter.income[st.type] = (s.quarter.income[st.type] || 0) + take;
@@ -889,6 +911,9 @@ export function stepTick(s, rng = Math.random) {
   if (s.tick % QUARTER_TICKS === 0) {
     const q = s.quarter;
     const total = Object.values(q.income).reduce((a, b) => a + b, 0);
+    // Sprint 15: the city's property tax on what the tower cost to build (not while events are off).
+    q.tax = SIM.events ? taxOf(s) : 0;
+    s.cash -= q.tax;
     // Below $0 at the quarter's end: the first time a loan is forced, with one open it is game over.
     let borrowed = 0;
     if (s.cash < 0) {
@@ -896,7 +921,8 @@ export function stepTick(s, rng = Math.random) {
       else { borrowed = LOAN_AMOUNT; s.loan = { owed: Math.round(LOAN_AMOUNT * LOAN_INTEREST) }; s.cash += borrowed; }
     }
     report = {
-      quarter: quarterOf(s.tick - 1), income: { ...q.income }, upkeep: q.upkeep, power: q.power || 0, net: total - q.upkeep,
+      quarter: quarterOf(s.tick - 1), income: { ...q.income }, upkeep: q.upkeep, power: q.power || 0, fines: q.fines || 0, repairs: q.repairs || 0, tax: q.tax || 0,
+      net: total - q.upkeep - (q.fines || 0) - (q.repairs || 0) - (q.tax || 0),
       starsBefore: q.starsAt, starsAfter: s.rating, left: q.left,
       loan: q.loan, borrowed, owed: s.loan ? s.loan.owed : 0, over: s.over,
     };
@@ -919,7 +945,124 @@ export function stepTick(s, rng = Math.random) {
       fire.fire = 1;
     }
   }
-  return { income, upkeep, net: s.lastNet, left, report, fire, vip };
+  const events = SIM.events && s.tick >= EVENT_GRACE_TICKS ? stepEvents(s, rng, report) : null;
+  return { income, upkeep, net: s.lastNet, left, report, fire, vip, spread, events };
+}
+
+// ---- Sprint 15: events -------------------------------------------------------------------------------
+// Drawn after everything else in the tick, so the earlier draws keep their order. Returns what happened,
+// for the cards: { breakdowns: [shaft], outage, flood, economy, inspection, buzz }.
+function stepEvents(s, rng, report) {
+  const out = { breakdowns: [], outage: false, flood: null, economy: null, inspection: null, buzz: null };
+  const hour = hourOf(s.tick), day = Math.floor((s.tick % QUARTER_TICKS) / HOURS_PER_DAY) + 1;
+  if (hour === 0) s.reputation = Math.max(0, (s.reputation || 0) - REPUTATION_DECAY);
+  // Lifts break down, more often when they are over capacity.
+  for (const sh of shaftsOf(s)) {
+    if (TYPES[sh.type].staff || sh.broken) continue;
+    if (rng() < LIFT_BREAK_CHANCE * (s.strain > 1 ? LIFT_BREAK_STRAIN : 1)) {
+      for (const st of s.structures) if (st.col === sh.col && st.type === sh.type && st.floor >= sh.lo && st.floor <= sh.hi) st.broken = s.tick + LIFT_BREAK_HOURS;
+      out.breakdowns.push(sh);
+    }
+  }
+  // The city's power is cut.
+  if (!(s.outage > s.tick) && rng() < OUTAGE_CHANCE) { s.outage = s.tick + OUTAGE_HOURS; out.outage = true; }
+  // A pipe bursts in a let unit (half as likely within reach of a plant room).
+  if (rng() < FLOOD_CHANCE) {
+    const lets = s.structures.filter(x => TYPES[x.type].kind === 'unit' && x.occupied && !x.fire && !x.burnt && !(x.flooded > s.tick));
+    if (lets.length) {
+      const st = lets[Math.min(lets.length - 1, Math.floor(rng() * lets.length))];
+      const plants = s.structures.filter(x => x.type === 'plant');
+      if (!plants.some(p => Math.abs(p.floor - st.floor) <= PLANT_RANGE) || rng() < 0.5) { st.flooded = s.tick + FLOOD_HOURS; out.flood = st; }
+    }
+  }
+  // A new quarter brings a new economy.
+  if (report) {
+    const r = rng();
+    s.economy = r < ECONOMY.recession.chance ? 'recession' : r < ECONOMY.recession.chance + ECONOMY.boom.chance ? 'boom' : 'normal';
+    out.economy = s.economy;
+  }
+  // The inspector calls once a quarter and fines every problem found.
+  if (day === INSPECTION_DAY && hour === INSPECTION_HOUR && s.inspected !== quarterOf(s.tick)) {
+    s.inspected = quarterOf(s.tick);
+    const reach = reachable(s);
+    const found = { poor: 0, dirty: 0, burnt: 0, cut: 0 };
+    for (const st of s.structures) {
+      if (TYPES[st.type].kind !== 'unit') continue;
+      if (st.burnt) found.burnt++;
+      else if (!reach.has(st.id)) found.cut++;
+      else if (st.dirty) found.dirty++;
+      else if (st.occupied && happyBand(st.happy) === 'poor') found.poor++;
+    }
+    const n = found.poor + found.dirty + found.burnt + found.cut, fine = n * finePer(s);
+    s.cash -= fine; s.quarter.fines = (s.quarter.fines || 0) + fine;
+    out.inspection = { fine, found };
+  }
+  // A day of protest while the neighbours object, or a viral day for a prestigious, well-liked tower.
+  if (hour === BUZZ_HOUR && !(s.buzz && s.buzz.until > s.tick)) {
+    const r = rng();
+    const end = s.tick - hour + HOURS_PER_DAY;
+    if (s.approval < APPROVAL_OBJECT && r < PROTEST_CHANCE) s.buzz = { kind: 'protest', until: end };
+    else if (s.prestige >= VIRAL_PRESTIGE && s.approval >= VIRAL_APPROVAL && r < VIRAL_CHANCE) s.buzz = { kind: 'viral', until: end };
+    if (s.buzz && s.buzz.until === end) out.buzz = s.buzz.kind;
+  }
+  if (out.breakdowns.length || out.outage || out.flood || out.inspection || out.buzz) refreshDerived(s, reachable(s));
+  return out;
+}
+
+// The quarter's property tax: PROPERTY_TAX of the build price of everything standing.
+export function taxOf(s) {
+  let value = 0;
+  for (const st of s.structures) value += TYPES[st.type].cost || 0;
+  return Math.round(value * PROPERTY_TAX);
+}
+// Fines and lift repairs grow with the tower.
+export const finePer = (s) => INSPECTION_FINE * Math.max(1, s.rating);
+export const liftRepairCost = (s) => LIFT_REPAIR_COST * Math.max(1, s.rating);
+
+// How readily vacant units let: the economy, and the tower's reputation after move-outs.
+export function fillFactor(s) {
+  const rep = Math.max(REPUTATION_FILL_MIN, 1 - (s.reputation || 0) * REPUTATION_FILL);
+  return (ECONOMY[s.economy] || ECONOMY.normal).fill * rep;
+}
+
+// Where an unchecked fire goes next: a let unit right beside it on its floor, or directly above or
+// below it; the lowest id first, so it is the same every time.
+function spreadTarget(s, st) {
+  const t = TYPES[st.type];
+  let best = null;
+  for (const x of s.structures) {
+    if (x === st || TYPES[x.type].kind !== 'unit' || !x.occupied || x.fire || x.burnt) continue;
+    const xt = TYPES[x.type];
+    const sameFloor = x.floor <= st.floor + t.h - 1 && x.floor + xt.h - 1 >= st.floor && (x.col + xt.w === st.col || st.col + t.w === x.col);
+    const stacked = (x.floor === st.floor + t.h || x.floor + xt.h === st.floor) && x.col < st.col + t.w && x.col + xt.w > st.col;
+    if ((sameFloor || stacked) && (!best || x.id < best.id)) best = x;
+  }
+  return best;
+}
+
+// Fix a broken lift shaft now (the cell tapped, and the rest of its shaft).
+export function repairLift(s, col, floor) {
+  const sh = shaftsOf(s).find(x => x.col === col && x.lo <= floor && floor <= x.hi);
+  if (!sh || !sh.broken) return { ok: false, reason: 'That lift is running' };
+  const cost = liftRepairCost(s);
+  if (s.cash < cost) return { ok: false, reason: `Need $${cost}` };
+  s.cash -= cost; s.quarter.repairs = (s.quarter.repairs || 0) + cost;
+  for (const st of s.structures) if (st.col === sh.col && st.type === sh.type && st.floor >= sh.lo && st.floor <= sh.hi) st.broken = 0;
+  refreshDerived(s, reachable(s));
+  return { ok: true, cost };
+}
+
+// Pump out and fix a flooded unit now.
+export const floodRepairCost = (st) => Math.round(TYPES[st.type].cost * FLOOD_REPAIR_SHARE);
+export function fixFlood(s, id) {
+  const st = s.structures.find(x => x.id === id);
+  if (!st || !(st.flooded > s.tick)) return { ok: false, reason: 'Nothing to fix' };
+  const cost = floodRepairCost(st);
+  if (s.cash < cost) return { ok: false, reason: `Need $${cost}` };
+  s.cash -= cost; s.quarter.repairs = (s.quarter.repairs || 0) + cost;
+  st.flooded = 0;
+  refreshDerived(s, reachable(s));
+  return { ok: true, cost };
 }
 
 // ---- People (agent model) ------------------------------------------------
@@ -1107,11 +1250,12 @@ export function serialize(s) {
     savedAt: Date.now(),
     state: {
       width: s.width, maxFloors: s.maxFloors, cash: s.cash, tick: s.tick, nextId: s.nextId, dug: s.dug,
-      structures: s.structures.map(({ id, type, col, floor, occupied, happy, unhappy, cars, sold, rentLevel, closed, dirty, tenant, name, fire, burnt }) =>
-        ({ id, type, col, floor, occupied: !!occupied, happy, unhappy, cars, sold, rentLevel, closed: !!closed, dirty: !!dirty, tenant, name, fire: fire || 0, burnt: !!burnt })),
+      structures: s.structures.map(({ id, type, col, floor, occupied, happy, unhappy, cars, sold, rentLevel, closed, dirty, tenant, name, fire, burnt, broken, flooded }) =>
+        ({ id, type, col, floor, occupied: !!occupied, happy, unhappy, cars, sold, rentLevel, closed: !!closed, dirty: !!dirty, tenant, name, fire: fire || 0, burnt: !!burnt, broken: broken || 0, flooded: flooded || 0 })),
       quarter: s.quarter,
       lastReport: s.lastReport,
       vip: s.vip, loan: s.loan, wonAt: s.wonAt, over: !!s.over,
+      outage: s.outage || 0, economy: s.economy || 'normal', buzz: s.buzz || null, reputation: s.reputation || 0, inspected: s.inspected || 0,
     },
   };
 }
@@ -1124,7 +1268,7 @@ export function serialize(s) {
 // (no fires, VIP, loan or crown) loads with nothing burning and, at 4 stars or more, a good VIP review.
 // Walkers are never saved; `maxFloors` is always MAX_FLOORS. Imported files are untrusted: every field is checked.
 export function deserialize(blob) {
-  if (!blob || typeof blob !== 'object' || ![1, 2, 3, 4, 5, 6, SAVE_VERSION].includes(blob.version)) return null;
+  if (!blob || typeof blob !== 'object' || ![1, 2, 3, 4, 5, 6, 7, SAVE_VERSION].includes(blob.version)) return null;
   const d = blob.state;
   if (!d || typeof d !== 'object' || !Array.isArray(d.structures)) return null;
   if (!Number.isFinite(d.cash) || !Number.isInteger(d.tick) || !Number.isInteger(d.nextId)) return null;
@@ -1152,6 +1296,8 @@ export function deserialize(blob) {
       name: typeof r.name === 'string' && r.name.length <= NAME_MAX ? cleanName(r.name) : null,
       fire: Number.isInteger(r.fire) && !burnt ? Math.max(0, Math.min(FIRE_BURN_TICKS, r.fire)) : 0,
       burnt,
+      broken: Number.isInteger(r.broken) && r.broken > d.tick ? Math.min(r.broken, d.tick + LIFT_BREAK_HOURS) : 0,      // v8
+      flooded: Number.isInteger(r.flooded) && r.flooded > d.tick ? Math.min(r.flooded, d.tick + FLOOD_HOURS) : 0,
     });
   }
   if (!s.structures.some(x => x.type === 'lobby' && x.floor === 1)) return null;
@@ -1161,6 +1307,9 @@ export function deserialize(blob) {
     for (const k in s.quarter.income) if (Number.isFinite(q.income[k])) s.quarter.income[k] = q.income[k];
     if (Number.isFinite(q.upkeep)) s.quarter.upkeep = q.upkeep;
     if (Number.isFinite(q.power)) s.quarter.power = q.power;
+    if (Number.isFinite(q.fines)) s.quarter.fines = q.fines;
+    if (Number.isFinite(q.repairs)) s.quarter.repairs = q.repairs;
+    if (Number.isFinite(q.tax)) s.quarter.tax = q.tax;
     if (Number.isInteger(q.left)) s.quarter.left = q.left;
     if (Number.isFinite(q.loan)) s.quarter.loan = q.loan;
   }
@@ -1171,6 +1320,13 @@ export function deserialize(blob) {
   s.loan = d.loan && typeof d.loan === 'object' && Number.isFinite(d.loan.owed) && d.loan.owed > 0 ? { owed: d.loan.owed } : null;
   s.wonAt = Number.isInteger(d.wonAt) ? d.wonAt : null;
   s.over = !!d.over;
+  // v8 fields (Sprint 15), each clamped.
+  s.outage = Number.isInteger(d.outage) && d.outage > d.tick ? Math.min(d.outage, d.tick + OUTAGE_HOURS) : 0;
+  s.economy = ECONOMY[d.economy] ? d.economy : 'normal';
+  s.buzz = d.buzz && typeof d.buzz === 'object' && (d.buzz.kind === 'protest' || d.buzz.kind === 'viral') && Number.isInteger(d.buzz.until) && d.buzz.until > d.tick
+    ? { kind: d.buzz.kind, until: Math.min(d.buzz.until, d.tick + HOURS_PER_DAY) } : null;
+  s.reputation = Number.isFinite(d.reputation) ? Math.max(0, Math.min(50, d.reputation)) : 0;
+  s.inspected = Number.isInteger(d.inspected) ? d.inspected : 0;
   if (blob.version < 7) s.vip = { review: 'good', quarter: quarterOf(s.tick) };
   refreshDerived(s, reachable(s));
   if (blob.version < 7 && s.rating < STAR_VIP) { s.vip = null; refreshDerived(s, reachable(s)); }

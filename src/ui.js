@@ -234,7 +234,9 @@ export function createUI({ onTool, onMenu, onSpeed, onStars, onGuideClose, onDra
     const day = Math.floor(state.tick / HOURS_PER_DAY) + 1;
     const hour = state.tick % HOURS_PER_DAY;
     const name = DAY_NAMES[(day - 1) % DAYS_PER_WEEK];
-    clockEl.textContent = `Day ${day} ${name} ${String(hour).padStart(2, '0')}:00 · ${WEATHER_WORD[weather] || 'Clear'}${paused ? ' · paused' : ''}`;
+    const eco = state.economy === 'boom' ? ' · Boom' : state.economy === 'recession' ? ' · Recession' : '';   // Sprint 15
+    const cut = state.outage > state.tick ? ' · Power cut' : '';
+    clockEl.textContent = `Day ${day} ${name} ${String(hour).padStart(2, '0')}:00 · ${WEATHER_WORD[weather] || 'Clear'}${eco}${cut}${paused ? ' · paused' : ''}`;
     menu.querySelector('[data-action="pause"]').textContent = paused ? 'Resume' : 'Pause';
     menu.querySelector('[data-action="theme"]').textContent = `Theme: ${theme || 'auto'}`;
     if (prefersReducedMotion()) { shown.cash = target.cash; shown.pop = target.pop; paint(); }
@@ -402,7 +404,7 @@ export function createUI({ onTool, onMenu, onSpeed, onStars, onGuideClose, onDra
     if (r.net > 0 && !r.left) return { tone: 'good', icon: 'check', title: 'Great quarter', line: 'Profit, and every tenant stayed.', party: true };
     if (r.net > 0) return { tone: 'good', icon: 'check', title: 'Good quarter', line: `In profit, but ${r.left} tenant${r.left > 1 ? 's' : ''} moved out.` };
     if (r.net === 0) return { tone: 'warn', icon: 'coin', title: 'Steady quarter', line: 'You broke even.' };
-    return { tone: 'warn', icon: 'warning', title: 'Tough quarter', line: 'Upkeep ran ahead of income.', rain: true };
+    return { tone: 'warn', icon: 'warning', title: 'Tough quarter', line: r.fines || r.repairs ? 'Fines and repairs ate the profit.' : 'Upkeep ran ahead of income.', rain: true };
   }
   function showReport(r) {
     cancelAnimationFrame(reportAnim);
@@ -438,6 +440,9 @@ export function createUI({ onTool, onMenu, onSpeed, onStars, onGuideClose, onDra
     for (const [label, n] of income) row(label, n, n ? 'income' : 'zero', n);
     row('Upkeep', r.upkeep - (r.power || 0), 'upkeep', r.upkeep - (r.power || 0));
     if (r.power) row('Power bill', r.power, 'upkeep', r.power);                                   // Sprint 14: part of the upkeep
+    if (r.repairs) row('Repairs', r.repairs, 'upkeep', r.repairs);                               // Sprint 15
+    if (r.fines) row("Inspector's fines", r.fines, 'upkeep', r.fines);
+    if (r.tax) row('Property tax', r.tax, 'upkeep', r.tax);
     const netDd = row('Net', r.net, `total net ${r.net >= 0 ? 'good' : 'poor'}`);
     netDd.previousSibling.classList.add('total');
     row('Moved out', String(r.left), r.left ? 'fair' : '');

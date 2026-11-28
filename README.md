@@ -30,7 +30,7 @@ Any static server works (`php -S localhost:8123`, `ruby -run -e httpd . -p 8123`
 Node 18 or newer. No install needed.
 
 ```sh
-node tests/run.js                 # 86 node tests: the simulation, saves, mood, trade, goals, sound, art, life
+node tests/run.js                 # 95 node tests: the simulation, events, saves, mood, trade, goals, sound, art, life
 ```
 
 Browser checks at a 360x740 phone size. They need Playwright and a Chromium;
@@ -48,6 +48,7 @@ node tests/e2e/sprint10.mjs       # life: sun, clouds, street, lightning and thu
 node tests/e2e/sprint12.mjs       # detailed rooms, basement and lifts by day and night, reduced motion, 60 fps (8 checks)
 node tests/e2e/sprint13.mjs       # event cards (fire, VIP, queue) and the animated quarter report (14 checks)
 node tests/e2e/sprint14.mjs       # attractions and impacts: icons, hints, tower sheet, noise, brownout (10 checks)
+node tests/e2e/sprint15.mjs       # events: power cut, broken lift, flood, protest, inspector, repairs, report rows (14 checks)
 ```
 
 Each prints `ok` or `FAIL` per check and exits 1 on any failure. The
@@ -95,6 +96,13 @@ or the cues and ambience grow past 1 MB.
   nearby; power the tower pays for (plant rooms add supply; past it the tower browns out); fire
   risk; the neighbours' approval (low approval makes building dearer and stops new attractions);
   and prestige for the VIP. Tool hints, the inspect card and the tower sheet show them.
+- From the second quarter things go wrong without warning: lifts break down (more often when
+  overloaded), the city cuts the power, pipes burst, the economy swings into recession or boom,
+  the inspector fines every problem on day 3 of each quarter, and unhappy neighbours protest.
+  Cards offer a fix where one exists (Repair, Pump out). Mistakes cost more: unchecked fires
+  spread, tenants leave sooner and each move-out slows new lets, stars from 3 up need few unhappy
+  tenants over the day, and the city charges a property tax each quarter. Details:
+  [docs/sprint-15-challenge.md](docs/sprint-15-challenge.md).
 - Drag to pan, pinch (or wheel) to zoom, hold a finger on a room to demolish
   it for a half refund. Inspect shows a room's status.
 - The menu (≡) has save, pause, theme, sound on/off, the Tower sheet, Tower
