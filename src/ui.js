@@ -7,6 +7,7 @@ import {
   LIFT_CAR_COST, UNLOCK_AT, SPEEDS, DIG_COST, NAME_MAX, TOOLBAR_PER_ROW, TOOLBAR_CELL_PX, TOOLBAR_MAX_ROWS, TOOLBAR_COLLAPSE_BELOW,
 } from './constants.js';
 import { approach, prefersReducedMotion } from './anim.js';
+import { iconSvg } from './notify.js';
 
 // Toolbar icons (Sprint 9): Kenney's CC0 Generic Items for rooms and services, and flat SVGs
 // drawn in the same style for the structural tools (tools/art/build.py, assets/ui/LICENSE.md).
@@ -385,31 +386,104 @@ export function createUI({ onTool, onMenu, onSpeed, onStars, onGuideClose, onDra
     guideEl.hidden = false;
   }
 
+  // Sprint 13: the quarter report as an occasion. A verdict headline with an icon, a PROFIT or
+  // LOSS stamp, income rows with bars that grow and sums that count up, the net in large type,
+  // the stars filling in, and confetti for a great quarter or rain for a tough one.
+  // Reduced motion shows the final picture at once.
+  const verdictEl = document.createElement('div');
+  verdictEl.className = 'verdict';
+  reportTitle.after(verdictEl);
+  let reportAnim = 0;
+  function verdictOf(r) {
+    if (r.over) return { tone: 'danger', icon: 'warning', title: 'Game over', line: 'Below $0 with a loan still open.' };
+    if (r.borrowed) return { tone: 'danger', icon: 'coin', title: 'Loan taken', line: 'The quarter ended below $0.' };
+    if (r.starsAfter > r.starsBefore) return { tone: 'gold', icon: 'star', title: 'Stars up!', line: `${r.starsAfter} stars: the city has noticed.`, party: true };
+    if (r.starsAfter < r.starsBefore) return { tone: 'warn', icon: 'warning', title: 'Stars down', line: 'Tap the stars to see what slipped.' };
+    if (r.net > 0 && !r.left) return { tone: 'good', icon: 'check', title: 'Great quarter', line: 'Profit, and every tenant stayed.', party: true };
+    if (r.net > 0) return { tone: 'good', icon: 'check', title: 'Good quarter', line: `In profit, but ${r.left} tenant${r.left > 1 ? 's' : ''} moved out.` };
+    if (r.net === 0) return { tone: 'warn', icon: 'coin', title: 'Steady quarter', line: 'You broke even.' };
+    return { tone: 'warn', icon: 'warning', title: 'Tough quarter', line: 'Upkeep ran ahead of income.', rain: true };
+  }
   function showReport(r) {
+    cancelAnimationFrame(reportAnim);
     reportTitle.textContent = `Quarter ${r.quarter} report`;
-    const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
-    fillRows(reportRows, [
-      ['Office rent', money(r.income.office)],
-      ['Shop takings', money(r.income.shop)],
-      ['Flat sales', money(r.income.flat)],
-      ['Food court takings', money(r.income.food || 0)],
-      ['Hotel rooms', money(r.income.hotel || 0)],
-      ['Event hall', money(r.income.hall || 0)],
-      ['Upkeep', '-' + money(r.upkeep)],
-      ['Net', (r.net >= 0 ? '+' : '') + money(r.net), 'total'],
-      ['Moved out', String(r.left)],
-      ['Stars', `${stars(r.starsBefore)} → ${stars(r.starsAfter)}`],
-    ]);
-    // G-29: the loan rows show only while one is open or was taken.
-    const rows = [];
-    if (r.loan) rows.push(['Loan repaid', '-' + money(r.loan)]);
-    if (r.borrowed) rows.push(['Loan taken', money(r.borrowed), 'poor']);
-    if (r.owed) rows.push(['Still owed', money(r.owed), 'fair']);
-    if (r.over) rows.push(['Below $0 with a loan open', 'game over', 'poor']);
-    for (const [label, value, cls] of rows) {
+    const v = verdictOf(r);
+    const still = prefersReducedMotion();
+    report.classList.toggle('still', still);
+    verdictEl.className = `verdict tone-${v.tone}`;
+    verdictEl.innerHTML = `<span class="ecard-icon">${iconSvg(v.icon)}</span><span><strong></strong><small></small></span>`;
+    report.querySelector('.stamp')?.remove();
+    const stamp = document.createElement('b');                       // the stamp, on the right of the verdict
+    stamp.className = `stamp ${r.net >= 0 ? 'profit' : 'loss'}`;
+    stamp.textContent = r.net >= 0 ? 'PROFIT' : 'LOSS';
+    stamp.setAttribute('aria-hidden', 'true');
+    verdictEl.append(stamp);
+    verdictEl.querySelector('strong').textContent = v.title;
+    verdictEl.querySelector('small').textContent = v.line;
+    // Rows: income with bars, then upkeep, the net, people and stars.
+    const income = [['Office rent', r.income.office], ['Shop takings', r.income.shop], ['Flat sales', r.income.flat],
+      ['Food court takings', r.income.food || 0], ['Hotel rooms', r.income.hotel || 0], ['Event hall', r.income.hall || 0]];
+    const top = Math.max(1, r.upkeep, ...income.map(([, n]) => n));
+    reportRows.replaceChildren();
+    const counters = [];
+    const row = (label, value, cls, bar) => {
       const dt = document.createElement('dt'); dt.textContent = label;
-      const dd = document.createElement('dd'); dd.textContent = value; if (cls) dd.className = cls;
+      const dd = document.createElement('dd'); if (cls) dd.className = cls;
+      if (bar != null) { dt.classList.add('has-bar'); dt.style.setProperty('--w', `${Math.round((bar / top) * 100)}%`); dt.style.setProperty('--d', `${counters.length * 70}ms`); }
       reportRows.append(dt, dd);
+      if (typeof value === 'number') counters.push({ el: dd, to: value, sign: cls === 'upkeep' ? '-' : '' }); else dd.textContent = value;
+      return dd;
+    };
+    for (const [label, n] of income) row(label, n, n ? 'income' : 'zero', n);
+    row('Upkeep', r.upkeep, 'upkeep', r.upkeep);
+    const netDd = row('Net', r.net, `total net ${r.net >= 0 ? 'good' : 'poor'}`);
+    netDd.previousSibling.classList.add('total');
+    row('Moved out', String(r.left), r.left ? 'fair' : '');
+    const starsDd = row('Stars', '');
+    starsDd.className = 'stars-row';
+    for (let i = 0; i < 5; i++) {
+      const on = i < r.starsAfter, was = i < r.starsBefore;
+      const st = document.createElement('i');
+      st.className = `star ${on ? 'on' : 'off'}${on && !was ? ' gained' : ''}${!on && was ? ' lost' : ''}`;
+      st.style.setProperty('--i', String(i));
+      starsDd.append(st);
+    }
+    // G-29: the loan rows show only while one is open or was taken.
+    if (r.loan) row('Loan repaid', '-' + money(r.loan));
+    if (r.borrowed) row('Loan taken', money(r.borrowed), 'poor');
+    if (r.owed) row('Still owed', money(r.owed), 'fair');
+    if (r.over) row('Below $0 with a loan open', 'game over', 'poor');
+    // Count the sums up, row after row.
+    const fmt = (c, n) => c.sign + money(n);
+    const signed = (c, n) => (c.el.classList.contains('net') ? (n >= 0 ? '+' : '') + money(n) : fmt(c, n));
+    if (still) for (const c of counters) c.el.textContent = signed(c, c.to);
+    else {
+      const t0 = performance.now();
+      const step = (t) => {
+        let busy = false;
+        counters.forEach((c, i) => {
+          const p = Math.min(1, Math.max(0, (t - t0 - i * 70) / 650));
+          const e = 1 - Math.pow(1 - p, 3);
+          c.el.textContent = signed(c, Math.round(c.to * e));
+          if (p < 1) busy = true;
+        });
+        if (busy) reportAnim = requestAnimationFrame(step);
+      };
+      reportAnim = requestAnimationFrame(step);
+      // Confetti for a great quarter, rain for a tough one.
+      if (v.party) for (let i = 0; i < 26; i++) {
+        const p = document.createElement('i');
+        p.className = 'confetti';
+        p.style.cssText = `left:${10 + Math.random() * 80}%;top:12%;background:${['#ffd166', '#06d6a0', '#ef476f', '#8ecae6'][i % 4]};`
+          + `--x:${(Math.random() - 0.5) * 260}px;--y:${80 + Math.random() * 160}px;--r:${(Math.random() - 0.5) * 720}deg;animation-delay:${300 + Math.random() * 250}ms`;
+        report.append(p); setTimeout(() => p.remove(), 1800);
+      }
+      if (v.rain) for (let i = 0; i < 18; i++) {
+        const d = document.createElement('i');
+        d.className = 'raindrop';
+        d.style.cssText = `left:${5 + Math.random() * 90}%;animation-delay:${Math.random() * 900}ms`;
+        report.append(d); setTimeout(() => d.remove(), 2600);
+      }
     }
     report.hidden = false;
     $('report-close').focus({ preventScroll: true });

@@ -41,13 +41,13 @@ await page.addInitScript((save) => {
 await page.goto(URL);
 await page.waitForSelector('#toolbar button[data-tool]', { state: 'attached' });
 
-// 1. The cut-off warning appears in the status line once the clock runs.
+// 1. The cut-off warning appears once the clock runs (Sprint 13: as a warning card, not the status line).
 let status = '';
-for (let i = 0; i < 12 && !/cut off from the lobby/.test(status); i++) {
+for (let i = 0; i < 16 && !/cut off/.test(status); i++) {
   await page.waitForTimeout(500);
-  status = await page.textContent('#status');
+  status = await page.evaluate(() => [...document.querySelectorAll('.ecard[data-kind="warn"]')].map(e => e.textContent).join(' | '));
 }
-check('cut-off warning appears in the status line', /cut off from the lobby/.test(status), status);
+check('cut-off warning appears as a card', /cut off/.test(status) && /lift or stairs/.test(status), status);
 
 // 2. The tower sheet shows the cut-off count.
 await page.click('#btn-menu');

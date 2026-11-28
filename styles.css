@@ -607,3 +607,87 @@ canvas#view {
 .stat.stars .crown { display: inline-block; width: 18px; height: 18px; margin-left: 4px; font-size: 0; background: var(--accent);
   -webkit-mask: url("assets/ui/glyphs/crown.png") center / contain no-repeat; mask: url("assets/ui/glyphs/crown.png") center / contain no-repeat; }
 .stat.stars .crown[hidden] { display: none; }
+
+/* Sprint 13: event cards. They drop in at the top of the stage, below the HUD, clear of the
+   speed buttons; each kind has its colour and icon; a bar shows how long it stays. */
+.cards { position: absolute; top: var(--space-2); left: var(--space-2); right: calc(var(--tap) + var(--space-2) * 2);
+  display: flex; flex-direction: column; gap: 6px; z-index: 6; pointer-events: none; }
+.ecard { --tone: var(--accent); --tone-soft: var(--accent-soft); position: relative; pointer-events: auto; cursor: pointer;
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px 12px; border-radius: var(--radius-m);
+  background: var(--panel); color: var(--fg); box-shadow: inset 0 -4px 0 var(--panel-depth), var(--shadow-2);
+  border-left: 5px solid var(--tone); overflow: visible; animation: ecard-in 520ms cubic-bezier(.2, 1.4, .4, 1) both; }
+.ecard.leaving { animation: ecard-out 240ms ease-in both; }
+.ecard.still, .ecard.still.leaving { animation: none; }
+@keyframes ecard-in { from { opacity: 0; transform: translateY(-22px) scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes ecard-out { to { opacity: 0; transform: translateY(-14px) scale(.97); } }
+.ecard-icon { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--tone); color: #fff; box-shadow: inset 0 -3px 0 rgba(0,0,0,0.18); }
+.ecard-icon svg { width: 20px; height: 20px; }
+.ecard-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ecard-text strong { font-weight: 800; font-size: 15px; line-height: 1.2; }
+.ecard-text span { font-size: var(--text-s); color: var(--muted); line-height: 1.3; overflow-wrap: anywhere; }
+.ecard-action { flex: 0 0 auto; min-height: 36px; padding: 0 12px 3px; border: 0; border-radius: var(--radius-s); cursor: pointer;
+  background: var(--tone); color: #fff; font: inherit; font-size: var(--text-s); font-weight: 700; box-shadow: inset 0 -3px 0 rgba(0,0,0,0.25); }
+.ecard-action:active { transform: translateY(2px); box-shadow: inset 0 -1px 0 rgba(0,0,0,0.25); }
+.ecard-timer { position: absolute; left: 8px; right: 8px; bottom: 6px; height: 2px; border-radius: 1px; background: var(--tone); opacity: .55;
+  transform-origin: left; animation: ecard-timer var(--hold, 5200ms) linear both; }
+@keyframes ecard-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.ecard.tone-gold { --tone: #e0a020; }
+.ecard.tone-good { --tone: #2e9d5b; }
+.ecard.tone-warn { --tone: #d98a14; }
+.ecard.tone-danger { --tone: #d63a2e; }
+.ecard.tone-event { --tone: #7c4dbd; }
+/* A star card shimmers; a fire card shakes on arrival, then pulses until it is out. */
+.ecard.tone-gold .ecard-icon { animation: icon-pop 700ms cubic-bezier(.2, 1.6, .4, 1) both 120ms; }
+@keyframes icon-pop { from { transform: scale(0) rotate(-120deg); } to { transform: none; } }
+.ecard.shake { animation: ecard-in 520ms cubic-bezier(.2, 1.4, .4, 1) both, ecard-shake 480ms ease-in-out 520ms 2; }
+@keyframes ecard-shake { 0%, 100% { transform: none; } 20% { transform: translateX(-5px) rotate(-1deg); } 40% { transform: translateX(5px) rotate(1deg); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+.ecard.urgent .ecard-icon { animation: fire-pulse 900ms ease-in-out infinite alternate; }
+@keyframes fire-pulse { from { box-shadow: 0 0 0 0 rgba(214,58,46,0.55), inset 0 -3px 0 rgba(0,0,0,0.18); } to { box-shadow: 0 0 0 8px rgba(214,58,46,0), inset 0 -3px 0 rgba(0,0,0,0.18); } }
+.ecard.still .ecard-icon, .ecard.still .ecard-timer { animation: none; }
+.confetti { position: absolute; top: 40%; width: 7px; height: 9px; border-radius: 1px; pointer-events: none;
+  animation: confetti 1200ms cubic-bezier(.2, .7, .3, 1) both; }
+@keyframes confetti { from { opacity: 1; transform: translate(0, 0) rotate(0); } to { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)); } }
+/* VIP review stars: stamped in one after another. */
+.vip-stars { display: inline-flex; gap: 2px; margin-left: auto; flex: 0 0 auto; align-self: center; }
+.vip-stars i { width: 16px; height: 16px; background: url("assets/ui/star-on.png") center / contain no-repeat;
+  animation: stamp 420ms cubic-bezier(.2, 1.8, .4, 1) both; animation-delay: calc(250ms + var(--i) * 160ms); }
+.vip-stars i.off { background-image: url("assets/ui/star-off.png"); opacity: .6; }
+@keyframes stamp { from { opacity: 0; transform: scale(2.4) rotate(-25deg); } to { opacity: 1; transform: none; } }
+.ecard.still .vip-stars i { animation: none; }
+
+/* Sprint 13: the quarter report. */
+#report { overflow: hidden; }
+.verdict { --tone: var(--accent); position: relative; display: flex; align-items: center; gap: 10px; margin: 0 0 var(--space-3);
+  padding: 10px 12px; border-radius: var(--radius-m); background: color-mix(in srgb, var(--tone) 14%, var(--panel)); }
+.verdict.tone-gold { --tone: #e0a020; } .verdict.tone-good { --tone: #2e9d5b; } .verdict.tone-warn { --tone: #d98a14; } .verdict.tone-danger { --tone: #d63a2e; }
+.verdict .ecard-icon { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--tone); color: #fff;
+  box-shadow: inset 0 -3px 0 rgba(0,0,0,0.18); animation: icon-pop 700ms cubic-bezier(.2, 1.6, .4, 1) both 100ms; }
+.verdict .ecard-icon svg { width: 24px; height: 24px; }
+.verdict strong { display: block; font-weight: 800; font-size: 18px; line-height: 1.2; }
+.verdict small { display: block; color: var(--muted); font-size: var(--text-s); }
+.verdict { padding-right: 116px; }
+.stamp { position: absolute; right: 12px; top: calc(50% - 13px); z-index: 2; padding: 3px 8px 2px; border: 2.5px solid currentColor; border-radius: 6px;
+  background: var(--panel); font-family: var(--font-display); font-weight: 400; font-size: 14px; letter-spacing: 1.5px; transform: rotate(-10deg);
+  opacity: .92; animation: stamp-in 460ms cubic-bezier(.2, 1.8, .4, 1) both 700ms; }
+.stamp.profit { color: #2e9d5b; } .stamp.loss { color: #d63a2e; }
+@keyframes stamp-in { from { opacity: 0; transform: rotate(-30deg) scale(2.6); } to { opacity: .92; transform: rotate(-10deg) scale(1); } }
+/* Income bars grow behind their labels. */
+#report .rows dt.has-bar { position: relative; z-index: 0; }
+#report .rows dt.has-bar::before { content: ""; position: absolute; z-index: -1; left: -4px; top: 2px; bottom: 2px; width: var(--w); border-radius: 3px;
+  background: var(--good); opacity: .16; transform-origin: left; animation: bar-grow 700ms cubic-bezier(.2, .8, .2, 1) both; animation-delay: var(--d); }
+#report .rows dd.upkeep { color: var(--danger); }
+#report .rows dt.has-bar:has(+ dd.upkeep)::before { background: var(--danger); }
+#report .rows dd.zero { color: var(--muted); font-weight: 500; }
+@keyframes bar-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+#report .rows dd.net { font-family: var(--font-display); font-weight: 400; font-size: 20px; }
+#report .rows dd.net.good { color: var(--good); } #report .rows dd.net.poor { color: var(--danger); }
+#report .stars-row { display: flex; justify-content: flex-end; gap: 2px; }
+#report .stars-row .star { width: 18px; height: 18px; }
+#report .stars-row .star.gained { animation: stamp 520ms cubic-bezier(.2, 1.8, .4, 1) both; animation-delay: calc(900ms + var(--i) * 120ms); }
+#report .stars-row .star.lost { animation: star-lost 700ms ease-in both 900ms; }
+@keyframes star-lost { 0% { background-image: url("assets/ui/star-on.png"); opacity: 1; transform: none; } 40% { transform: translateY(3px) rotate(10deg); } 100% { opacity: .55; transform: none; } }
+.raindrop { position: absolute; top: -10px; width: 1.5px; height: 12px; border-radius: 1px; background: rgba(90,130,190,0.55); pointer-events: none;
+  animation: raindrop 900ms linear 2 both; }
+@keyframes raindrop { from { transform: translateY(0); opacity: 0; } 15% { opacity: 1; } to { transform: translateY(260px); opacity: 0; } }
+#report.still .verdict .ecard-icon, #report.still .stamp, #report.still .rows dt.has-bar::before, #report.still .stars-row .star { animation: none; }

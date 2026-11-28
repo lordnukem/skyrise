@@ -3,7 +3,7 @@
 import {
   TICK_MS, AUTOSAVE_TICKS, TYPES, DEMAND, WAIT_BUSY, SPEEDS, UNLOCK_AT, LIFT_CAR_COST, RENT_LEVELS, WALK_STEPS, FOOD_RANGE, ESCALATOR_WALK,
   DIG_COST, BASEMENT_LEVELS, HOTEL_CHECKIN, HOTEL_CHECKOUT, TRANSIT_VISITORS, CONFIRM_ARM_MS, SLOT_COUNT, GUIDE_OFFICES,
-  FESTIVAL_REFRESH_MS, LANDMARK_MIN_FLOOR, LANDMARK_VISITORS, FIRE_BURN_TICKS, LOAN_AMOUNT,
+  FESTIVAL_REFRESH_MS, LANDMARK_MIN_FLOOR, LANDMARK_VISITORS, FIRE_BURN_TICKS, LOAN_AMOUNT, CELL_W, CELL_H,
 } from './constants.js';
 import {
   newGame, place, demolish, structureAt, reachable, happyBand, addCar, cycleRent, takeOf, priceOf, shaftsOf, isUnlocked,
@@ -17,6 +17,8 @@ import { festivalsOn, fireworksNight, weatherAt, parseOverrides, GREETINGS } fro
 import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { createUI, toolbarCollapsed } from './ui.js';
+import { createNotifier, vipStars, vipQuote } from './notify.js';
+import { prefersReducedMotion } from './anim.js';
 import {
   saveGame, loadGame, clearGame, loadTheme, saveTheme, activeSlot, setActiveSlot, slotInfo, exportTower, importTower,
   guideDismissed, dismissGuide, loadToolbar, saveToolbar, greetedOn, markGreeted, loadGoals, addGoals,
@@ -74,7 +76,7 @@ function refreshSeason() {
   return view.festivals.map(f => (f === 'merdeka' && date.getMonth() === 8 && date.getDate() === 16 ? 'Selamat Hari Malaysia!' : GREETINGS[f])).join(' ');
 }
 const firstGreeting = refreshSeason();
-setInterval(() => { const g = refreshSeason(); if (g) ui.status(g); }, FESTIVAL_REFRESH_MS);
+setInterval(() => { const g = refreshSeason(); if (g) cards.show({ kind: 'festival', title: 'Happy holidays!', body: g, key: 'festival' }); }, FESTIVAL_REFRESH_MS);
 const weatherNow = () => overrides.weather || weatherAt(state.tick, view.festivals);
 view.weather = weatherNow();
 let cardMode = null;                     // 'inspect' while an inspect card is open (it refreshes each hour), 'confirm' for demolish
@@ -550,6 +552,7 @@ function towerSounds(n, net) {
   let moved = 0;
   for (const [id, t] of counts) {
     if (tenantsSeen.get(id) === t || moved >= 2) continue;
+    moveInCard(state.structures.find(x => x.id === id));
     const p = at(state.structures.find(x => x.id === id));
     if (visible(p)) { audio.play('movein', { x: p.x, width: p.width, gain: 0.8 }); moved++; }
   }
@@ -563,6 +566,68 @@ function towerSounds(n, net) {
   if (state.rating > starsSeen) audio.play('star');
   starsSeen = state.rating;
 }
+// Sprint 13: event cards for the moments that matter (src/notify.js). Hints and build feedback
+// stay on the status line.
+const cards = createNotifier(document.getElementById('cards'), { reduced: prefersReducedMotion });
+const typeName = (st) => TYPES[st.type].label.toLowerCase();
+const unitName = (st) => nameOf(st) || `The ${typeName(st)}`;
+// Centre the camera on a structure (the fire card's "Show me"), and select it.
+function focusOn(st) {
+  const cam = renderer.cam, t = TYPES[st.type];
+  cam.zoom = Math.max(cam.zoom, 1.4);
+  cam.x = (st.col + t.w / 2) * CELL_W - canvas.clientWidth / cam.zoom / 2;
+  cam.y = (state.maxFloors - st.floor + 0.5) * CELL_H - canvas.clientHeight / cam.zoom / 2;
+  renderer.pan(state, 0, 0);                                           // clamps to the plot
+  view.selected = st.id;
+}
+let burning = new Set(state.structures.filter(x => x.fire).map(x => x.id));
+const crowdsSeen = new Map();
+let lastMoveInCard = -1e9;
+let starsShown = state.rating;
+function towerEvents(n) {
+  if (!n) return;
+  // Stars up or down.
+  if (state.rating !== starsShown) {
+    if (state.rating > starsShown) {
+      const unlocked = Object.entries(UNLOCK_AT).filter(([, k]) => k === state.rating).map(([id]) => TYPES[id].label);
+      cards.show({ kind: 'star', key: 'stars', title: `${state.rating} stars!`,
+        body: unlocked.length ? `Unlocked: ${unlocked.join(', ')}.` : 'Your tower is rising. Tap the stars for the next goal.' });
+    } else {
+      cards.show({ kind: 'warn', key: 'stars', title: `Down to ${state.rating} star${state.rating > 1 ? 's' : ''}`, body: 'Tap the stars to see what is missing.',
+        action: { label: 'Why?', run: () => openTowerSheet() } });
+    }
+    starsShown = state.rating;
+  }
+  // Fires: a new one is announced where it is found (advance); here, the end of one.
+  const now = new Set(state.structures.filter(x => x.fire).map(x => x.id));
+  for (const id of burning) {
+    if (now.has(id)) continue;
+    cards.dismiss(`fire:${id}`);
+    const st = state.structures.find(x => x.id === id);
+    if (!st) continue;
+    if (st.burnt) cards.show({ kind: 'warn', key: `burnt:${id}`, title: `${unitName(st)} burnt out`, body: `On ${floorName(st.floor)}. Repair it from its card.`,
+      action: { label: 'Show me', run: () => { focusOn(st); showCard(st); } } });
+    else cards.show({ kind: 'good', key: `out:${id}`, title: 'Fire out', body: `Security put out the fire on ${floorName(st.floor)}.` });
+  }
+  burning = now;
+  // An event starting in a hall.
+  for (const st of state.structures) {
+    if (st.type !== 'hall') continue;
+    const c = state.crowds[st.id] || 0, before = crowdsSeen.get(st.id) || 0;
+    if (c > 0 && before === 0) cards.show({ kind: 'event', key: `event:${st.id}`, title: `${unitName(st)}: an event tonight`, body: `${c} guest${c > 1 ? 's are' : ' is'} coming.`,
+      action: { label: 'Show me', run: () => focusOn(st) } });
+    crowdsSeen.set(st.id, c);
+  }
+}
+// A new tenant: at most one card every 15 s, so a busy tower is not a slideshow.
+function moveInCard(st) {
+  const t = performance.now();
+  if (!st || t - lastMoveInCard < 15000 || TYPES[st.type].nightly) return;
+  lastMoveInCard = t;
+  const name = nameOf(st);
+  cards.show({ kind: 'movein', key: 'movein', title: name ? `${name} moved in` : `New tenants in a ${typeName(st)}`, body: `${TYPES[st.type].label} on ${floorName(st.floor)}.` });
+}
+
 // A ding from a car that has riders this sub-step, if its shaft is on screen.
 function liftSounds() {
   const loaded = state.transit.shafts.filter(sh => sh.cars.some(c => c.n));
@@ -601,27 +666,41 @@ function advance(now) {
   while (walkerStepsDone(state) < due) { stepWalkers(state); stepped = true; }
   if (stepped) liftSounds();
   towerSounds(n, net);
+  towerEvents(n);
   if (n) {
     ui.update(state, opts()); updateGuide(); if (ui.towerOpen()) openTowerSheet();
     // Sprint 6: say so once when units first turn poor, and again only after they recover.
     const poorNow = moodCounts(state).poor;
-    if (poorNow && !poorWarned) { poorWarned = true; ui.status(`${poorNow} ${poorNow > 1 ? 'units' : 'unit'} unhappy: the lifts are too busy. Tap a face to see why.`); }
+    if (poorNow && !poorWarned) { poorWarned = true; cards.show({ kind: 'warn', key: 'poor', title: `${poorNow} unhappy ${poorNow > 1 ? 'units' : 'unit'}`, body: 'The lifts are too busy. Tap a frowning face to see why.' }); }
     if (!poorNow) poorWarned = false;
     // Sprint 7 (S7-6): say so once when units are cut off from the lobby, and again only after they are back.
     const cut = cutOffCount(state);
-    if (cut && !cutWarned) { cutWarned = true; ui.status(`${cut} ${cut > 1 ? 'units are' : 'unit is'} cut off from the lobby and will empty. Give ${cut > 1 ? 'them' : 'it'} a lift or stairs.`); }
+    if (cut && !cutWarned) { cutWarned = true; cards.show({ kind: 'warn', key: 'cut', title: `${cut} ${cut > 1 ? 'units' : 'unit'} cut off`, body: `No path to the lobby: ${cut > 1 ? 'they' : 'it'} will empty. Give ${cut > 1 ? 'them' : 'it'} a lift or stairs.` }); }
     if (!cut) cutWarned = false;
   }
-  if (left) ui.status(`${left} tenant${left > 1 ? 's' : ''} moved out: unhappy with the lifts.`);
+  if (left) cards.show({ kind: 'warn', key: 'left', title: `${left} tenant${left > 1 ? 's' : ''} moved out`, body: 'Unhappy with the lifts. Add cars or another shaft.' });
   if (vip) audio.play(vip === 'good' ? 'vip' : 'vip-poor');
-  if (vip) ui.status(vip === 'good' ? 'The VIP left a good review.' : state.structures.some(x => TYPES[x.type].nightly) ? 'The VIP left a poor review: no clean room at Good happiness.' : 'The VIP left a poor review: no room to stay in.');
-  if (fire) { audio.play('alarm'); ui.status(`Fire on ${floorName(fire.floor)}!`, true); if (navigator.vibrate) navigator.vibrate([30, 60, 30]); }
+  if (vip) {
+    const good = vip === 'good';
+    const why = good ? '' : state.structures.some(x => TYPES[x.type].nightly) ? ' No clean room at Good happiness.' : ' There was no room to stay in.';
+    cards.show({ kind: good ? 'vip' : 'vip-poor', key: 'vip', title: good ? 'The VIP loved it' : 'The VIP left unhappy', hold: 7000,
+      body: vipQuote(good, state.tick) + why, extra: vipStars(good) });
+  }
+  if (fire) {
+    audio.play('alarm');
+    const st = fire;
+    cards.show({ kind: 'fire', key: `fire:${st.id}`, title: `Fire on ${floorName(st.floor)}!`,
+      body: `${unitName(st)} is burning.${state.structures.some(x => x.type === 'security') ? ' Security is on the way.' : ' Build security in range to put it out.'}`,
+      action: { label: 'Show me', run: () => focusOn(st) } });
+    burning.add(st.id);
+    if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+  }
   if (report) {
     audio.play(report.borrowed ? 'loan' : 'quarter');
     if (!report.borrowed) audio.play('cash');
     saveGame(state);
     ui.showReport(report);
-    if (report.borrowed) ui.status(`The quarter ended below $0: a loan of $${LOAN_AMOUNT.toLocaleString()} was taken out.`, true);
+    if (report.borrowed) cards.show({ kind: 'money', key: 'loan', title: `Loan of $${LOAN_AMOUNT.toLocaleString()} taken`, body: 'The quarter ended below $0. Pay it back before another quarter ends below $0.', sticky: true });
   }
   checkEnds();
   // Keep an open inspect card current as the hours pass (not while renaming or confirming).
@@ -667,9 +746,10 @@ renderer.recenter(state);
 ui.update(state, opts());
 updateGuide();
 ui.status(`${firstGreeting ? firstGreeting + ' ' : ''}${resumed ? 'Welcome back. Your tower was restored.' : 'Build stairs or a lift beside the lobby, then lease units above it.'}`, true);
-if (devParams.has('fire')) { const f = state.structures.find(x => x.fire); if (f) ui.status(`Fire on ${floorName(f.floor)}!`, true); }
+// Fires already burning when a tower loads (or from ?fire) get their card too.
+for (const f of state.structures.filter(x => x.fire)) cards.show({ kind: 'fire', key: `fire:${f.id}`, title: `Fire on ${floorName(f.floor)}!`, body: `${unitName(f)} is burning.`, action: { label: 'Show me', run: () => focusOn(f) } });
 checkEnds();
 rafId = requestAnimationFrame(frame);
 
 // Exposed for debugging and browser checks; the game never reads it.
-window.skyrise = { get state() { return state; }, view, renderer, audio };
+window.skyrise = { get state() { return state; }, view, renderer, audio, cards, showReport: (r) => ui.showReport(r) };
