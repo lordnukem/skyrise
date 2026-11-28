@@ -1,7 +1,7 @@
 // The single tuning sheet. Every number that more than one module needs
 // lives here so it can only ever drift in one place.
 
-export const SAVE_VERSION = 7; // v7 adds fire, burnt, vip, loan, wonAt, over and the landmark; v1-v6 still load
+export const SAVE_VERSION = 8; // v8 (Sprint 15) adds broken lifts, floods, outages, the economy, buzz and reputation // v7 adds fire, burnt, vip, loan, wonAt, over and the landmark; v1-v6 still load
 export const STORAGE_KEY = 'skyrise.save';  // the pre-slot autosave; slots are `${STORAGE_KEY}.1` to `.3`
 export const SLOT_COUNT = 3;
 export const SLOT_KEY = 'skyrise.slot';     // the active slot, per device
@@ -84,6 +84,10 @@ export const ELEVATOR_CAPACITY = 60;        // people one shaft serves comfortab
 export const STAIR_ONLY_CAPACITY = 24;      // people a stairs-only tower tolerates
 export const VACANCY_PENALTY_RATIO = 0.25;  // share of unreachable units that costs a star
 export const STAR_REQUIRES = { 3: ['security'], 4: ['clinic', 'plant'], 5: ['transit'] }; // star level -> service types it needs (reachable)
+// Sprint 15: from 3 stars the rating also needs few unhappy tenants: the share of let units that are
+// poor, averaged over about a day (STAR_MOOD_HOURS), must stay at or below this for each level.
+export const STAR_POOR_MAX = { 3: 0.2, 4: 0.12, 5: 0.06 };
+export const STAR_MOOD_HOURS = 24;
 export const STAR_VIP = 4;                  // this star and above also need a good VIP review (a cap, not a STAR_REQUIRES entry)
 export const UNLOCK_AT = { // type -> stars needed to build it
   security: 2, express: 3, hotel: 2, housekeeping: 2, servicelift: 2, hall: 3, clinic: 3, plant: 3, transit: 4, landmark: 5,
@@ -94,7 +98,7 @@ export const UNLOCK_AT = { // type -> stars needed to build it
 export const FIRE_CHANCE = 0.0015;          // per tick, with FIRE_MIN_UNITS let units: about one fire per 4 quarters
 export const FIRE_MIN_UNITS = 8;
 export const FIRE_OUT_TICKS = 2;            // hours a reachable security office in range needs to put it out
-export const FIRE_BURN_TICKS = 12;          // hours until a unit with no security in range is burnt out
+export const FIRE_BURN_TICKS = 10;          // hours until a unit with no security in range is burnt out (Sprint 15: 12 -> 10)
 export const FIRE_SCARE = 15;               // happiness the tenants lose when they come back
 export const REPAIR_RATIO = 0.5;            // repairing a burnt unit costs this share of its cost
 
@@ -107,8 +111,8 @@ export const LANDMARK_COST = 120000;
 export const LANDMARK_MIN_FLOOR = 60;       // its bottom row goes here or higher
 export const LANDMARK_VISITORS = 40;        // extra visitors a reachable landmark brings
 export const LOAN_AMOUNT = 20000;           // taken out when a quarter ends below $0 with no loan open
-export const LOAN_INTEREST = 1.2;           // owed = LOAN_AMOUNT x this
-export const LOAN_REPAY_SHARE = 0.25;       // share of each positive hourly net that repays the loan
+export const LOAN_INTEREST = 1.4;           // owed = LOAN_AMOUNT x this (Sprint 15: 1.2 -> 1.4)
+export const LOAN_REPAY_SHARE = 0.35;       // share of each positive hourly net that repays the loan (Sprint 15: 0.25 -> 0.35)
 
 // Lifts. A shaft climbs at most MAX_SPAN floors (hi - lo); cars multiply its capacity.
 export const LIFT_MAX_SPAN = 15;
@@ -139,7 +143,7 @@ export const HAPPY_POOR = 40;
 export const HAPPY_FALL = 0.5;              // ease per tick toward a lower target (sours fast)
 export const HAPPY_RISE = 0.10;             // ease per tick toward a higher target (tuned 0.04 -> 0.10: a fixed lift recovers in about a day)
 export const LEAVE_AT = 30;                 // below this for LEAVE_TICKS ticks, tenants move out
-export const LEAVE_TICKS = 24;              // a whole day of misery (tuned 6 -> 24: a rush hour alone no longer empties a tower)
+export const LEAVE_TICKS = 18;              // hours of misery before tenants go (tuned 6 -> 24; Sprint 15: 24 -> 18)
 // Mood and money: a unit's rent is scaled by its happiness band (Sprint 6).
 export const MOOD_TAKE = { good: 1.1, fair: 1, poor: 0.75 };
 // Mood and trade (Sprint 7, S7-4): a shop's visitors and a food court's diners drop when more than
@@ -219,6 +223,45 @@ export const TYPES = {
   themepark: { label: 'Theme park', w: 8, h: 2, cost: 45000, kind: 'unit', rent: 0, people: 0, perVisitor: 10, draw: 40 },
 };
 export const ATTRACTIONS = ['arcade', 'cinema', 'aquarium', 'themepark'];
+
+// ---- Sprint 15: the unexpected, and mistakes that cost more ----------------------------------------
+// Random events start after the first quarter (EVENT_GRACE_TICKS), so a new player can learn first.
+// Every per-hour chance is below 0.01, so the tests' fixed draws never trigger one by accident.
+export const EVENT_GRACE_TICKS = 7 * 24;
+export const LIFT_BREAK_CHANCE = 0.0008;    // per guest shaft per hour
+export const LIFT_BREAK_STRAIN = 4;         // x while the lifts are over capacity (strain > 1)
+export const LIFT_BREAK_HOURS = 8;          // out of service; riders take the stairs
+export const LIFT_REPAIR_COST = 1500;       // fix it now
+export const OUTAGE_CHANCE = 0.002;         // per hour: the city cuts the street's power
+export const OUTAGE_HOURS = 6;              // plant rooms keep their supply
+export const FLOOD_CHANCE = 0.0025;         // per hour: a pipe bursts in a let unit (half as likely within reach of a plant room)
+export const FLOOD_HOURS = 18;              // no takings, and the tenants sour
+export const FLOOD_MOOD = 30;               // happiness a flooded unit's tenants lose
+export const FLOOD_REPAIR_SHARE = 0.2;      // fix it now: this share of the unit's price
+export const ECONOMY = {                    // drawn at the start of each quarter from the second
+  normal:    { label: 'Normal',    take: 1,    fill: 1 },
+  recession: { label: 'Recession', take: 0.8,  fill: 0.6, chance: 0.22 },
+  boom:      { label: 'Boom',      take: 1.15, fill: 1.3, chance: 0.18 },
+};
+export const INSPECTION_DAY = 3;            // day of the quarter (1-based) the inspector calls, from the second quarter
+export const INSPECTION_HOUR = 10;
+export const INSPECTION_FINE = 400;         // per poor unit, dirty hotel room, burnt shell or cut-off unit
+export const BUZZ_HOUR = 9;                 // a protest or a viral day is decided at this hour, for the day
+export const PROTEST_CHANCE = 0.35;         // a day's chance while approval is below APPROVAL_OBJECT
+export const PROTEST_VISITORS = 0.5;
+export const VIRAL_CHANCE = 0.12;           // a day's chance with prestige >= VIRAL_PRESTIGE and approval >= VIRAL_APPROVAL
+export const VIRAL_PRESTIGE = 6;
+export const VIRAL_APPROVAL = 50;
+export const VIRAL_VISITORS = 1.5;
+export const FIRE_SPREAD_TICKS = 4;         // a fire nobody puts out spreads to a neighbouring let unit every this many hours
+export const REPUTATION_PER_LEAVE = 1;      // each tenant who moves out costs the tower this much reputation
+export const REPUTATION_FILL = 0.08;        // fill chance lost per point
+export const REPUTATION_FILL_MIN = 0.4;     // at worst, this share of the normal fill chance
+export const REPUTATION_DECAY = 1;          // points forgiven at midnight each day
+// The city's property tax: at each quarter's end, this share of what the tower cost to build (taken
+// before the loan check, so a big tower that earns too little can be pushed into a loan).
+export const PROPERTY_TAX = 0.05;
+// Fines and lift repairs grow with the tower: x stars.
 export const CINEMA_SHOWS = { weekday: [14, 17, 20, 22], weekend: [11, 14, 17, 20, 22] }; // hours a film starts
 export const CINEMA_VISITOR_SHARE = 0.5;    // share of visitors at a show, split over the cinemas
 export const CINEMA_POP_SHARE = 0.06;       // and of the tower's own people

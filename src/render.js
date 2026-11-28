@@ -553,6 +553,9 @@ export function createRenderer(canvas) {
     sway = reduced ? 0 : weather === 'wind' ? WIND_SWAY_PX : weather === 'rain' || weather === 'snow' ? WIND_SWAY_PX * 0.35 : 0;
     frameNow = now; frameReduced = reduced;
     debug.weather = weather; debug.particles = 0; debug.sled = false; debug.fires = 0; debug.landmark = false;
+    // Sprint 15: a city power cut leaves the tower dark unless plant rooms cover it.
+    frameDark = state.outage > state.tick && state.brownout;
+    debug.dark = frameDark; debug.broken = 0; debug.flooded = 0; debug.protest = 0;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const L = layout(state);
@@ -623,12 +626,15 @@ export function createRenderer(canvas) {
           ctx.translate(-(r.x + r.w / 2), -(r.y + r.h));
           ctx.globalAlpha = 0.5 + 0.5 * easeOutCubic(p);
           drawStructure(state, st, L, r, now);
+          drawTrouble(state, st, r, now);
           ctx.restore();
           continue;
         }
       }
       drawStructure(state, st, L, r, now);
+      drawTrouble(state, st, r, now);
     }
+    drawCrowd(state, groundY, now, reduced);                            // Sprint 15: a protest, or a viral day
 
     // Fraction of the current agent sub-step that has elapsed: cars glide through it.
     const stepFrac = reduced ? 1 : clamp01(phase * WALK_STEPS - (walkerStepsDone(state) - 1));
@@ -903,12 +909,97 @@ export function createRenderer(canvas) {
   }
 
   // ---- Structures ---------------------------------------------------------
+  // Sprint 15: trouble drawn over a structure: a broken lift, a flood, the dark of a power cut.
+  let frameDark = false;
+  function drawTrouble(state, st, r, now) {
+    const z = cam.zoom, t = TYPES[st.type];
+    if (st.broken > state.tick) { drawBroken(r, z, now); debug.broken++; }
+    if (st.flooded > state.tick) { drawFlood(r, z, now, st.id); debug.flooded++; }
+    if (frameDark && st.type !== 'plant' && t.kind !== 'floor') {
+      ctx.fillStyle = `rgba(6,10,24,${(0.18 + 0.32 * tones.night).toFixed(3)})`;
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+    }
+  }
+  // Out of order: hazard tape across the doors and a red sign that blinks.
+  function drawBroken(r, z, now) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
+    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(r.x, r.y, r.w, r.h);
+    const band = Math.max(3, 4 * z), y = r.y + r.h * 0.55;
+    ctx.fillStyle = '#f6c343'; ctx.fillRect(r.x, y, r.w, band);
+    ctx.fillStyle = '#1d1d1d';
+    for (let x = r.x - band; x < r.x + r.w + band; x += band * 2) {
+      ctx.beginPath(); ctx.moveTo(x, y + band); ctx.lineTo(x + band, y); ctx.lineTo(x + band * 1.6, y); ctx.lineTo(x + band * 0.6, y + band); ctx.fill();
+    }
+    const on = frameReduced || Math.floor(now / 600) % 2 === 0;
+    const sw = Math.min(r.w - 2 * z, 14 * z), sh = Math.max(4, 5 * z);
+    ctx.fillStyle = on ? '#d64545' : '#7a2a2a';
+    ctx.fillRect(r.x + (r.w - sw) / 2, r.y + r.h * 0.2, sw, sh);
+    if (z >= 0.7) {
+      ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(5, Math.round(3.4 * z))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(z >= 1.2 ? 'OUT OF ORDER' : 'OUT', r.x + r.w / 2, r.y + r.h * 0.2 + sh / 2, sw - 1);
+    }
+    ctx.restore();
+  }
+  // A burst pipe: water across the floor, rippling, with drips from the ceiling.
+  function drawFlood(r, z, now, seed) {
+    const depth = r.h * 0.38, top = r.y + r.h - 2 * z - depth;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
+    ctx.fillStyle = 'rgba(52,128,210,0.66)';
+    ctx.beginPath(); ctx.moveTo(r.x, r.y + r.h);
+    const ph = frameReduced ? 0 : now / 420;
+    for (let x = 0; x <= r.w; x += 3 * z) ctx.lineTo(r.x + x, top + Math.sin(ph + x / (5 * z) + seed) * 1.1 * z);
+    ctx.lineTo(r.x + r.w, r.y + r.h); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(220,240,255,0.6)'; ctx.fillRect(r.x, top - 0.4 * z, r.w, Math.max(1, 0.7 * z));
+    // Drips from a split pipe across the ceiling.
+    ctx.fillStyle = '#6b7684'; ctx.fillRect(r.x, r.y + 1.5 * z, r.w, Math.max(1, 1.4 * z));
+    ctx.fillStyle = 'rgba(120,180,240,0.85)';
+    for (let i = 0; i < 3; i++) {
+      const x = r.x + r.w * (0.25 + i * 0.25), fall = frameReduced ? 0.5 : ((now / 700 + i * 0.37 + seed * 0.13) % 1);
+      ctx.fillRect(x, r.y + 3 * z + fall * (top - r.y - 3 * z), Math.max(1, 0.9 * z), Math.max(1.5, 2 * z));
+    }
+    ctx.restore();
+  }
+  // A crowd on the street in front of the lobby: placards for a protest, camera flashes on a viral day.
+  function drawCrowd(state, groundY, now, reduced) {
+    const b = state.buzz;
+    if (!b || !(b.until > state.tick) || groundY < -20 || groundY > height + 40) return;
+    const z = cam.zoom, lobby = state.structures.filter(x => x.type === 'lobby' && x.floor === 1);
+    if (!lobby.length) return;
+    const lo = Math.min(...lobby.map(x => x.col)), hi = Math.max(...lobby.map(x => x.col));
+    const r = rectOf(state, lo, 1, hi - lo + 1, 1);
+    const n = b.kind === 'protest' ? 9 : 7;
+    debug.protest = b.kind === 'protest' ? n : 0; debug.viral = b.kind === 'viral' ? n : 0;
+    for (let i = 0; i < n; i++) {
+      const x = r.x + r.w * (0.08 + 0.84 * (i + 0.5) / n) + Math.sin(i * 2.3) * 3 * z;
+      const y = groundY + (i % 2 ? 3 : 6) * z;
+      const phase = reduced ? 0 : now / 260 + i * 1.7;
+      const hop = reduced ? 0 : Math.max(0, Math.sin(phase)) * 1.5 * z;
+      drawPerson(ctx, x, y - hop, z, lookFor(9000 + i * 7), 0, i % 2 ? 1 : -1, { still: true });
+      if (b.kind === 'protest' && i % 2 === 0) {
+        const px = x + 1.5 * z, py = y - hop - 19 * z, tilt = reduced ? 0 : Math.sin(phase) * 0.12;
+        ctx.save(); ctx.translate(px, py + 8 * z); ctx.rotate(tilt);
+        ctx.fillStyle = '#7a5a3a'; ctx.fillRect(-0.4 * z, -8 * z, Math.max(1, 0.8 * z), 9 * z);
+        ctx.fillStyle = i % 4 ? '#f4f1e8' : '#ffd166'; ctx.fillRect(-5 * z, -13 * z, 10 * z, 6 * z);
+        ctx.fillStyle = '#d64545'; ctx.fillRect(-3.5 * z, -11 * z, 7 * z, Math.max(1, 0.9 * z)); ctx.fillRect(-3.5 * z, -9.2 * z, 5 * z, Math.max(1, 0.9 * z));
+        ctx.restore();
+      } else if (b.kind === 'viral' && !reduced && Math.floor(now / 180 + i * 3.1) % 7 === 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+        ctx.beginPath(); ctx.arc(x + 2 * z, y - 13 * z, 2.2 * z, 0, Math.PI * 2); ctx.fill();
+      } else if (b.kind === 'viral') {
+        ctx.fillStyle = '#2a2f3a'; ctx.fillRect(x + 1 * z, y - 13.5 * z, 2 * z, 3 * z);     // a phone held up
+      }
+    }
+  }
+
   function drawStructure(state, st, L, r, now) {
     const t = TYPES[st.type];
     const z = cam.zoom;
     const info = L.info.get(st.id);
     const isReachable = L.reach.has(st.id);
-    const warm = tones.warm;
+    const warm = frameDark ? tones.warm * 0.1 : tones.warm;              // Sprint 15: lights out in a power cut
     switch (st.type) {
       case 'lobby': {
         ctx.fillStyle = tones.lobby;
